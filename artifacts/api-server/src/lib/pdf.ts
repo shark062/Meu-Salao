@@ -2,7 +2,7 @@
  * Geração server-side do PDF final do documento (Fase 5), com pdf-lib.
  *
  * Identidade Black & Gold: fundo champagne claro, faixa preta com filete
- * dourado no topo, monograma "MS", tabelas legíveis e as duas assinaturas
+ * dourado no topo, logo oficial do Erides Souza Estúdio + marca d'água central, tabelas legíveis e as duas assinaturas
  * (cliente + profissional/admin) embutidas como imagem PNG.
  *
  * Integridade: o PDF imprime o hash SHA-256 do conteúdo assinado pela
@@ -10,7 +10,8 @@
  * em `documents.integrity_hash` (não pode ser impresso no próprio PDF sem
  * mudar os bytes). Assinatura eletrônica simples, sem ICP-Brasil.
  */
-import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from 'pdf-lib';
+import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, type PDFPage } from 'pdf-lib';
+import { LOGO_PNG_BASE64, SALON_NAME } from './logo-asset.js';
 
 export interface PdfConsent {
   kind: string;
@@ -146,6 +147,12 @@ function safeText(value: string): string {
     .replace(/[^\x20-\x7E\xA0-\xFF]/g, '');
 }
 
+function displaySalonName(value: string | null | undefined): string {
+  const name = value?.trim();
+  // Nome provisório antigo nunca aparece no documento do cliente.
+  return !name || name === 'Meu Salão' ? SALON_NAME : name;
+}
+
 // ---------------------------------------------------------------------------
 // Layout
 // ---------------------------------------------------------------------------
@@ -172,6 +179,7 @@ interface Ctx {
   italic: PDFFont;
   input: DocumentPdfInput;
   pageNumber: number;
+  logo: PDFImage;
   /** Rodapé alternativo (relatório financeiro); padrão = documento assinado. */
   footerLines?: string[];
 }
@@ -202,28 +210,23 @@ function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): 
 function drawHeader(ctx: Ctx): void {
   const { page, input } = ctx;
   page.drawRectangle({ x: 0, y: 0, width: PAGE_W, height: PAGE_H, color: CHAMPAGNE });
+  // Marca d'água: logo oficial centralizada e translúcida atrás do conteúdo,
+  // em todas as páginas (relatórios, termos e prontuário).
+  const wmSize = 440;
+  page.drawImage(ctx.logo, {
+    x: (PAGE_W - wmSize) / 2,
+    y: (PAGE_H - wmSize) / 2 - 20,
+    width: wmSize,
+    height: wmSize,
+    opacity: 0.22,
+  });
   // Faixa preta + filete dourado
   page.drawRectangle({ x: 0, y: PAGE_H - 92, width: PAGE_W, height: 92, color: BLACK });
   page.drawRectangle({ x: 0, y: PAGE_H - 96, width: PAGE_W, height: 4, color: GOLD });
-  // Monograma MS
-  page.drawCircle({
-    x: MARGIN + 24,
-    y: PAGE_H - 46,
-    size: 24,
-    borderColor: GOLD_LIGHT,
-    borderWidth: 1.5,
-    color: BLACK,
-  });
-  const ms = 'MS';
-  page.drawText(ms, {
-    x: MARGIN + 24 - ctx.bold.widthOfTextAtSize(ms, 16) / 2,
-    y: PAGE_H - 52,
-    size: 16,
-    font: ctx.bold,
-    color: GOLD_LIGHT,
-  });
-  page.drawText(safeText(input.salonName || 'Meu Salão'), {
-    x: MARGIN + 62,
+  // Logo oficial na faixa preta do cabeçalho
+  page.drawImage(ctx.logo, { x: MARGIN - 6, y: PAGE_H - 88, width: 80, height: 80 });
+  page.drawText(safeText(displaySalonName(input.salonName)), {
+    x: MARGIN + 82,
     y: PAGE_H - 42,
     size: 19,
     font: ctx.bold,
@@ -232,7 +235,7 @@ function drawHeader(ctx: Ctx): void {
   const subtitle = [input.salonAddress, input.salonPhone].filter(Boolean).join('  |  ');
   if (subtitle) {
     page.drawText(safeText(subtitle), {
-      x: MARGIN + 62,
+      x: MARGIN + 82,
       y: PAGE_H - 60,
       size: 9,
       font: ctx.regular,
@@ -424,9 +427,9 @@ async function drawSignature(ctx: Ctx, signature: PdfSignature): Promise<void> {
 export async function generateDocumentPdf(input: DocumentPdfInput): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle(safeText(input.title));
-  doc.setAuthor(safeText(input.salonName || 'Meu Salão'));
+  doc.setAuthor(safeText(displaySalonName(input.salonName)));
   doc.setSubject('Ficha de anamnese e termo de consentimento');
-  doc.setCreator('Meu Salão');
+  doc.setCreator(SALON_NAME);
 
   const ctx: Ctx = {
     doc,
@@ -437,6 +440,7 @@ export async function generateDocumentPdf(input: DocumentPdfInput): Promise<Uint
     italic: await doc.embedFont(StandardFonts.HelveticaOblique),
     input,
     pageNumber: 1,
+    logo: await doc.embedPng(Buffer.from(LOGO_PNG_BASE64, 'base64')),
   };
   drawHeader(ctx);
 
@@ -626,9 +630,9 @@ function truncateToWidth(text: string, font: PDFFont, size: number, maxWidth: nu
 export async function generateFinancialPdf(input: FinancialPdfInput): Promise<Uint8Array> {
   const doc = await PDFDocument.create();
   doc.setTitle(safeText(input.title));
-  doc.setAuthor(safeText(input.salonName || 'Meu Salão'));
+  doc.setAuthor(safeText(displaySalonName(input.salonName)));
   doc.setSubject('Relatório financeiro');
-  doc.setCreator('Meu Salão');
+  doc.setCreator(SALON_NAME);
 
   const ctx: Ctx = {
     doc,
@@ -646,6 +650,7 @@ export async function generateFinancialPdf(input: FinancialPdfInput): Promise<Ui
       client: { name: '' },
     },
     pageNumber: 1,
+    logo: await doc.embedPng(Buffer.from(LOGO_PNG_BASE64, 'base64')),
     footerLines: [
       `Relatório financeiro gerado em ${formatDateTime(input.generatedAt)} (America/Sao_Paulo).`,
       'Valores em reais (R$). Caixa calculado das baixas; pendente não entra em caixa.',

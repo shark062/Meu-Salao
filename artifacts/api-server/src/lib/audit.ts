@@ -1,5 +1,6 @@
 /** Registro de auditoria de ações sensíveis. Nunca quebra a requisição. */
 import { auditLogsTable, db } from '@workspace/db';
+import { safeErrorMessage } from './errors.js';
 
 export interface AuditEntry {
   userId: number | null;
@@ -26,7 +27,7 @@ export async function logAudit(entry: AuditEntry): Promise<void> {
         level: 'error',
         event: 'audit.failed',
         action: entry.action,
-        error: err instanceof Error ? err.message : String(err),
+        error: safeErrorMessage(err),
       }),
     );
   }

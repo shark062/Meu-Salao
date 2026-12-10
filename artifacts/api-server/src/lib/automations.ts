@@ -23,6 +23,7 @@
  * (somente admin, auditado); cliente nunca controla o relógio.
  */
 import { randomUUID } from 'node:crypto';
+import { safeErrorMessage } from './errors.js';
 import {
   appointmentsTable,
   clientsTable,
@@ -232,7 +233,7 @@ export async function getAutomationSettings(
     .limit(1);
   return {
     settings: normalizeAutomationSettings(row?.automationSettings ?? {}),
-    salonName: row?.salonName ?? 'Meu Salão',
+    salonName: row?.salonName ?? 'Erides Souza Estúdio',
   };
 }
 
@@ -456,12 +457,12 @@ export function effectiveTemplate(
   if (row?.isActive) {
     return {
       body: renderTemplate(row.body, variables),
-      subject: renderTemplate(row.subject ?? fallback?.subject ?? 'Meu Salão', variables),
+      subject: renderTemplate(row.subject ?? fallback?.subject ?? 'Erides Souza Estúdio', variables),
     };
   }
   return {
     body: renderTemplate(fallback?.body ?? '', variables),
-    subject: renderTemplate(fallback?.subject ?? 'Meu Salão', variables),
+    subject: renderTemplate(fallback?.subject ?? 'Erides Souza Estúdio', variables),
   };
 }
 
@@ -1101,7 +1102,7 @@ async function buildSend(message: MessageRow): Promise<SendResult> {
         ? renderTemplate(fallback.body, variables)
         : '');
   const subject = renderTemplate(
-    message.subject ?? template?.subject ?? fallback?.subject ?? 'Meu Salão',
+    message.subject ?? template?.subject ?? fallback?.subject ?? 'Erides Souza Estúdio',
     variables,
   );
 
@@ -1279,7 +1280,7 @@ export async function processMessageQueueOnce(
       result = {
         ok: false,
         providerMessageId: null,
-        error: `Erro inesperado no envio: ${err instanceof Error ? err.message : String(err)}`.slice(
+        error: `Erro inesperado no envio: ${safeErrorMessage(err)}`.slice(
           0,
           1000,
         ),
@@ -1447,7 +1448,7 @@ async function workerTick(): Promise<void> {
     workerState.lastRunAt = now;
     workerState.lastError = null;
   } catch (err) {
-    workerState.lastError = err instanceof Error ? err.message : String(err);
+    workerState.lastError = safeErrorMessage(err);
     console.error(
       JSON.stringify({
         level: 'error',

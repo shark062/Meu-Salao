@@ -8,6 +8,7 @@
  */
 import { ensureSeedAdmin, pool, runMigrations, seedInitialData } from '@workspace/db';
 import { createApp } from './app.js';
+import { safeErrorMessage } from './lib/errors.js';
 import { hashPassword, isAuthConfigured } from './lib/auth.js';
 import { startAutomationWorker, stopAutomationWorker } from './lib/automations.js';
 
@@ -78,7 +79,7 @@ async function main(): Promise<void> {
 
 main().catch((err) => {
   log('error', 'server.boot_failed', {
-    error: err instanceof Error ? err.message : String(err),
+    error: safeErrorMessage(err),
   });
   process.exit(1);
 });

@@ -44,3 +44,16 @@ export function isUniqueViolation(err: unknown): boolean {
   }
   return false;
 }
+
+/**
+ * Mensagem de erro segura para log: remove parâmetros de query do
+ * Drizzle ("params: [...]"), trechos base64 longos e trunca. Nunca
+ * logar err.message cru — pode conter PII/segredo inserido no banco.
+ */
+export function safeErrorMessage(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw
+    .replace(/params:\s*\[[^\]]*\]/gi, 'params: [redigido]')
+    .replace(/[A-Za-z0-9+/=]{80,}/g, '[redigido]')
+    .slice(0, 300);
+}

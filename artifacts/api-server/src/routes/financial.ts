@@ -267,7 +267,7 @@ financialRouter.get(
       );
     }
     if (query.search) {
-      const term = `%${query.search}%`;
+      const term = `%${query.search.replace(/[%_\\]/g, '\\$&')}%`;
       conditions.push(
         or(
           ilike(financialTransactionsTable.description, term),
@@ -1111,7 +1111,10 @@ const exportQuery = z.object({
 });
 
 function csvCell(value: string): string {
-  return /[";\n\r]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+  // Anti CSV/formula injection: texto livre começando com = + - @ tab |
+  // é neutralizado com apóstrofo (Excel/Sheets não executam).
+  const safe = /^[=+\-@\t\r|]/.test(value) ? `'${value}` : value;
+  return /[";\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
 function csvLine(cells: string[]): string {
@@ -1237,7 +1240,7 @@ financialRouter.get(
       }
       const settings = await getSettingsRow();
       const pdf = await generateFinancialPdf({
-        salonName: settings?.salonName ?? 'Meu Salão',
+        salonName: settings?.salonName ?? 'Erides Souza Estúdio',
         salonAddress: settings?.address,
         salonPhone: settings?.phone,
         title: 'Fluxo de caixa',
@@ -1322,7 +1325,7 @@ financialRouter.get(
 
     const settings = await getSettingsRow();
     const pdf = await generateFinancialPdf({
-      salonName: settings?.salonName ?? 'Meu Salão',
+      salonName: settings?.salonName ?? 'Erides Souza Estúdio',
       salonAddress: settings?.address,
       salonPhone: settings?.phone,
       title: 'Relatório financeiro',

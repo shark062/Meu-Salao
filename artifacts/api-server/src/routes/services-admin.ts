@@ -321,7 +321,7 @@ servicesAdminRouter.get(
     }
     if (query.category) conditions.push(eq(servicesTable.category, query.category));
     if (query.q) {
-      const term = `%${query.q}%`;
+      const term = `%${query.q.replace(/[%_\\]/g, '\\$&')}%`;
       const condition = or(
         ilike(servicesTable.name, term),
         ilike(servicesTable.category, term),

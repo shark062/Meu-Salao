@@ -21,7 +21,7 @@ function urlBase64ToUint8Array(base64: string): Uint8Array {
 }
 
 const PREF_FIELDS: { key: keyof NotificationPreferences; label: string; hint: string }[] = [
-  { key: 'internal', label: 'Avisos no app', hint: 'Notificações dentro do Meu Salão.' },
+  { key: 'internal', label: 'Avisos no app', hint: 'Notificações dentro do app do Erides Souza Estúdio.' },
   { key: 'transactional', label: 'Confirmações e lembretes', hint: 'Agendamento confirmado, lembrete de horário e mudanças.' },
   { key: 'promotional', label: 'Promoções e novidades', hint: 'Ofertas, sorteios e aniversário. Só com sua autorização.' },
   { key: 'whatsapp', label: 'WhatsApp', hint: 'Receber pelo WhatsApp cadastrado.' },
@@ -170,7 +170,7 @@ function PreferencesPanel() {
         </Notice>
       ) : !pushSupported ? (
         <Notice kind="info">
-          Este navegador não suporta notificações push. No iPhone, adicione o Meu Salão à tela de
+          Este navegador não suporta notificações push. No iPhone, adicione o Erides Souza Estúdio à tela de
           início e abra pelo ícone para ativar.
         </Notice>
       ) : subscribed ? (

@@ -58,10 +58,15 @@ export const optionalEmailSchema = z
   .optional()
   .nullable();
 
+const WEAK_PASSWORDS = new Set([
+  '1234567890','12345678','password','senha123','qwerty123','1111111111',
+  'abc123456','admin123','salao123','beleza123','mudar123','123mudar',
+]);
 export const passwordSchema = z
   .string({ message: 'Informe a senha.' })
-  .min(8, 'A senha deve ter pelo menos 8 caracteres.')
-  .max(128, 'A senha deve ter no máximo 128 caracteres.');
+  .min(10, 'A senha deve ter pelo menos 10 caracteres.')
+  .max(128, 'A senha deve ter no máximo 128 caracteres.')
+  .refine((v) => !WEAK_PASSWORDS.has(v.toLowerCase()), 'Senha muito comum. Escolha outra.');
 
 export const nameSchema = z
   .string({ message: 'Informe o nome.' })
@@ -407,6 +412,61 @@ export function base64DecodedBytes(base64: string): number {
   return Math.floor((base64.length * 3) / 4) - padding;
 }
 
+/** Dimensões do header (PNG/JPEG/WebP) sem decodificar; null se ilegível. */
+export function imageDimensions(kind: string, base64: string): { w: number; h: number } | null {
+  const buf = Buffer.from(base64.slice(0, 65536), 'base64');
+  try {
+    if (kind === 'png' && buf.length >= 24) return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) };
+    if (kind === 'webp' && buf.length >= 30) {
+      const fmt = buf.toString('ascii', 12, 16);
+      if (fmt === 'VP8X') return { w: 1 + buf.readUIntLE(24, 3), h: 1 + buf.readUIntLE(27, 3) };
+      if (fmt === 'VP8L' && buf.length >= 25) {
+        const b = buf.readUInt32LE(21);
+        return { w: 1 + (b & 0x3fff), h: 1 + ((b >> 14) & 0x3fff) };
+      }
+      if (fmt === 'VP8 ' && buf.length >= 30) return { w: buf.readUInt16LE(26) & 0x3fff, h: buf.readUInt16LE(28) & 0x3fff };
+      return null;
+    }
+    if (kind === 'jpeg') {
+      let i = 2;
+      while (i + 9 < buf.length) {
+        if (buf[i] !== 0xff) return null;
+        const marker = buf[i + 1] as number;
+        const len = buf.readUInt16BE(i + 2);
+        if (marker >= 0xc0 && marker <= 0xc3) return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7) };
+        if (len < 2) return null;
+        i += 2 + len;
+      }
+    }
+  } catch { return null; }
+  return null;
+}
+export const MAX_IMAGE_DIMENSION = 4096;
+/** Remove segmentos APP1 (EXIF/GPS/XMP) e comentários de JPEG. */
+export function stripJpegMetadata(base64: string): string {
+  const buf = Buffer.from(base64, 'base64');
+  if (buf.length < 4 || buf[0] !== 0xff || buf[1] !== 0xd8) return base64;
+  const parts: Buffer[] = [buf.subarray(0, 2)];
+  let i = 2;
+  while (i + 4 <= buf.length) {
+    if (buf[i] !== 0xff) { parts.push(buf.subarray(i)); break; }
+    const marker = buf[i + 1] as number;
+    if (marker === 0xda) { parts.push(buf.subarray(i)); break; } // SOS: resto é imagem
+    const len = buf.readUInt16BE(i + 2);
+    if (len < 2 || i + 2 + len > buf.length) { parts.push(buf.subarray(i)); break; }
+    if (marker !== 0xe1 && marker !== 0xfe) parts.push(buf.subarray(i, i + 2 + len));
+    i += 2 + len;
+  }
+  return Buffer.concat(parts).toString('base64');
+}
+export function sanitizeImageDataUrl(kind: string, base64: string): string {
+  return kind === 'jpeg' ? stripJpegMetadata(base64) : base64;
+}
+export function imageDimensionsOk(kind: string, base64: string): boolean {
+  const d = imageDimensions(kind, base64);
+  return d != null && d.w > 0 && d.h > 0 && d.w <= MAX_IMAGE_DIMENSION && d.h <= MAX_IMAGE_DIMENSION;
+}
+
 /**
  * Imagem opcional: data URL jpeg/png/webp até 300 KB, ou URL http(s).
  * ''/null limpam a foto. Retorna a string como enviada.
@@ -418,7 +478,7 @@ export function optionalImageSchema(label = 'Foto') {
     .max(MAX_IMAGE_BYTES * 2, `${label} muito grande: o limite é 300 KB. Comprima a imagem e tente de novo.`)
     .transform((value, ctx) => {
       if (value === '') return null;
-      if (/^https?:\/\/\S+$/i.test(value)) return value;
+      if (/^https:\/\/\S+$/i.test(value) && value.length <= 2048) return value;
       const match = value.match(DATA_URL_RE);
       if (!match?.[2]) {
         ctx.addIssue({
@@ -434,14 +494,14 @@ export function optionalImageSchema(label = 'Foto') {
         });
         return z.NEVER;
       }
-      if (!imageMagicMatches(match[1] as string, match[2])) {
+      if (!imageMagicMatches(match[1] as string, match[2]) || !imageDimensionsOk(match[1] as string, match[2])) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: `${label} inválida: o conteúdo não é uma imagem JPEG, PNG ou WebP válida.`,
         });
         return z.NEVER;
       }
-      return value;
+      return `data:image/${match[1]};base64,${sanitizeImageDataUrl(match[1] as string, match[2])}`;
     })
     .optional()
     .nullable();
@@ -474,14 +534,14 @@ export function requiredDataUrlImageSchema(label = 'Foto') {
         });
         return z.NEVER;
       }
-      if (!imageMagicMatches(match[1] as string, match[2])) {
+      if (!imageMagicMatches(match[1] as string, match[2]) || !imageDimensionsOk(match[1] as string, match[2])) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           message: `${label} inválida: o conteúdo não é uma imagem JPEG, PNG ou WebP válida.`,
         });
         return z.NEVER;
       }
-      return value;
+      return `data:image/${match[1]};base64,${sanitizeImageDataUrl(match[1] as string, match[2])}`;
     });
 }
 
@@ -496,6 +556,19 @@ export const imageUrlSchema = optionalImageSchema('Imagem');
  * Objeto livre (tema) com forma básica validada e tamanho limitado.
  * Aceita qualquer objeto JSON, mas limita o tamanho serializado.
  */
-export const themeSchema = z
-  .record(z.string(), z.unknown())
-  .refine((value) => JSON.stringify(value).length <= 65_536, 'Tema muito grande.');
+export const themeSchema = z.object({
+  mode: z.enum(['dark', 'light']).optional(),
+  // preset conhecido ou data URL de imagem validada (nunca URL externa/CSS livre)
+  wallpaper: z.string().max(MAX_IMAGE_BYTES * 2).refine(
+    (v) => /^[a-z0-9_-]{1,40}$/.test(v)
+      || (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(v)
+        && !v.includes('"') && !v.includes(')')),
+    'Papel de parede inválido.',
+  ).optional(),
+  accent: z.string().regex(/^#[0-9a-fA-F]{6}$/, 'Cor inválida.').optional(),
+  font: z.string().regex(/^[a-z0-9_-]{1,40}$/).optional(),
+  fontSize: z.number().min(12).max(24).optional(),
+  glassOpacity: z.number().min(0).max(1).optional(),
+  blur: z.number().min(0).max(60).optional(),
+  radius: z.number().min(0).max(48).optional(),
+}).strict();

@@ -18,8 +18,6 @@ import {
 } from '../lib/validation.js';
 import { authUser, requireAdmin } from '../middlewares/auth.js';
 import {
-  activePromotions,
-  activeRaffles,
   activeServices,
   fullSettings,
   getSettingsRow,
@@ -89,19 +87,9 @@ salonRouter.get(
   }),
 );
 
-salonRouter.get(
-  '/promotions',
-  asyncHandler(async (_req, res) => {
-    res.json(await activePromotions());
-  }),
-);
-
-salonRouter.get(
-  '/raffles',
-  asyncHandler(async (_req, res) => {
-    res.json(await activeRaffles());
-  }),
-);
+// /promotions e /raffles vivem em campaigns.ts (autenticadas). Os
+// handlers legados públicos foram removidos para não reabrirem por
+// mudança de ordem de montagem.
 
 salonRouter.get(
   '/salon/theme',

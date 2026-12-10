@@ -56,7 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   return (
     <Ctx.Provider value={{
-      user, loading, salon, salonName: salon.salonName?.trim() || 'Meu Salão',
+      user, loading, salon, salonName: salon.salonName?.trim() || 'Erides Souza Estúdio',
       login, register, logout, setUser, reloadSalon,
     }}>
       {children}

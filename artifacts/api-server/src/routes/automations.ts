@@ -574,23 +574,34 @@ automationsRouter.put(
   }),
 );
 
+// Allowlist de provedores Web Push (anti-SSRF): o servidor faz POST
+// para o endpoint, então host arbitrário é proibido. localhost só fora
+// de produção (testes locais).
+const PUSH_HOST_SUFFIXES = [
+  '.googleapis.com', // FCM
+  '.push.services.mozilla.com', // Mozilla autopush
+  '.notify.windows.com', // WNS
+  '.push.apple.com', // Apple
+];
+export function isAllowedPushEndpoint(value: string): boolean {
+  try {
+    const url = new URL(value);
+    const host = url.hostname.toLowerCase();
+    if (url.protocol === 'http:') {
+      return process.env.NODE_ENV !== 'production' && (host === 'localhost' || host === '127.0.0.1');
+    }
+    if (url.protocol !== 'https:') return false;
+    if (host === 'fcm.googleapis.com' || host === 'updates.push.services.mozilla.com') return true;
+    return PUSH_HOST_SUFFIXES.some((s) => host.endsWith(s));
+  } catch { return false; }
+}
+
 const pushSubscriptionSchema = z.object({
   endpoint: z
     .string()
     .trim()
     .max(2000)
-    .refine((value) => {
-      try {
-        const url = new URL(value);
-        return (
-          url.protocol === 'https:' ||
-          (url.protocol === 'http:' &&
-            (url.hostname === 'localhost' || url.hostname === '127.0.0.1'))
-        );
-      } catch {
-        return false;
-      }
-    }, 'Endpoint push inválido: esperado URL https do serviço de push.'),
+    .refine((value) => isAllowedPushEndpoint(value), 'Endpoint push inválido: serviço de push não reconhecido.'),
   keys: z.object({
     p256dh: z.string().trim().min(20).max(500),
     auth: z.string().trim().min(10).max(500),
@@ -604,7 +615,14 @@ automationsRouter.post(
   asyncHandler(async (req, res) => {
     const me = authUser(req);
     const body = parseBody(pushSubscriptionSchema, req);
-    // Endpoint é único: reassinar no mesmo aparelho atualiza chaves/dono.
+    // Endpoint de outra conta não muda de dono sem prova de posse.
+    const [existingSub] = await db.select({ userId: pushSubscriptionsTable.userId })
+      .from(pushSubscriptionsTable)
+      .where(eq(pushSubscriptionsTable.endpoint, body.endpoint)).limit(1);
+    if (existingSub && existingSub.userId !== me.id) {
+      throw badRequest('Este aparelho já está inscrito para outra conta.');
+    }
+    // Endpoint é único: reassinar no mesmo aparelho atualiza as chaves.
     const [subscription] = await db
       .insert(pushSubscriptionsTable)
       .values({

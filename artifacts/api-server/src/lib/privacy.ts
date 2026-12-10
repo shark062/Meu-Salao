@@ -205,7 +205,7 @@ export async function exportOwnData(user: UserRow) {
     version: 1,
     generatedAt: new Date().toISOString(),
     notice:
-      'Exportação dos seus dados pessoais no Meu Salão (LGPD, art. 18). ' +
+      'Exportação dos seus dados pessoais no Erides Souza Estúdio (LGPD, art. 18). ' +
       'Não inclui senha/hash, tokens de sessão nem chaves de push. Guarde este arquivo em local seguro: ele contém dados de saúde da anamnese.',
     conta: {
       id: user.id,
@@ -489,9 +489,20 @@ export async function deleteOwnAccount(user: UserRow): Promise<DeleteAccountResu
           publishedAt: null,
         })
         .where(eq(appointmentReviewsTable.clientId, client.id));
+      // Fotos da técnica na ficha assinada também somem (só fotos).
+      const signedForms = await tx.select().from(anamnesisFormsTable)
+        .where(eq(anamnesisFormsTable.clientId, client.id));
+      for (const form of signedForms) {
+        const technique = (form.technique ?? {}) as Record<string, unknown>;
+        if (Array.isArray(technique['fotos']) && technique['fotos'].length > 0) {
+          await tx.update(anamnesisFormsTable)
+            .set({ technique: { ...technique, fotos: [] } })
+            .where(eq(anamnesisFormsTable.id, form.id));
+        }
+      }
       await tx
         .update(galleryPhotosTable)
-        .set({ status: 'removed', caption: null, moderatedAt: now })
+        .set({ status: 'removed', caption: null, imageUrl: '', moderatedAt: now })
         .where(eq(galleryPhotosTable.clientId, client.id));
       await tx
         .delete(galleryLikesTable)

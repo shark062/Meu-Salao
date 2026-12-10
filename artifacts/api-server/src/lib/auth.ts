@@ -27,7 +27,7 @@ const scrypt = promisify(scryptCallback) as (
 // Senhas (scrypt)
 // ---------------------------------------------------------------------------
 
-const SCRYPT_N = 16384;
+const SCRYPT_N = 32768;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
@@ -85,7 +85,8 @@ export async function verifyPassword(password: string, stored: string): Promise<
 // JWT HS256 (manual)
 // ---------------------------------------------------------------------------
 
-export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // 30 dias
+export const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60; // cliente: 30 dias
+export const STAFF_SESSION_TTL_SECONDS = 7 * 24 * 60 * 60; // admin/profissional: 7 dias
 
 export function getJwtSecret(): string | null {
   const secret = process.env.AUTH_JWT_SECRET;
@@ -119,7 +120,7 @@ export function signJwt(userId: number, role: string): { token: string; expiresA
     role,
     jti: randomBytes(16).toString('hex'),
     iat: now,
-    exp: now + SESSION_TTL_SECONDS,
+    exp: now + (role === 'client' ? SESSION_TTL_SECONDS : STAFF_SESSION_TTL_SECONDS),
   };
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
   const body = base64UrlEncode(JSON.stringify(payload));

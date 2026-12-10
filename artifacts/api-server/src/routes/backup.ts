@@ -1,7 +1,7 @@
 /**
  * Backup/restauração (Fase 8) — contrato para o frontend (somente admin):
  *
- * GET /api/admin/backup
+ * POST /api/admin/backup { password } (step-up)
  *   Baixa o backup completo versionado (JSON, attachment) com manifesto
  *   (contagens + checksum SHA-256 por tabela e total). Sem hash de
  *   senha/sessões/tokens/push — ver lib/backup.ts. Auditado.
@@ -38,12 +38,19 @@ const backupLimiter = rateLimit({
   message: { message: 'Muitas tentativas. Aguarde alguns minutos e tente de novo.' },
 });
 
-backupRouter.get(
+const exportSchema = z.object({ password: z.string().min(1, 'Informe sua senha.') });
+
+backupRouter.post(
   '/admin/backup',
   ...requireAdmin,
   backupLimiter,
   asyncHandler(async (req, res) => {
     const me = authUser(req);
+    const body = parseBody(exportSchema, req);
+    const [admin] = await db.select().from(usersTable).where(eq(usersTable.id, me.id)).limit(1);
+    if (!admin || !(await verifyPassword(body.password, admin.passwordHash))) {
+      throw badRequest('Senha incorreta. Backup não gerado.');
+    }
     const backup = await createBackup();
     await logAudit({
       userId: me.id,

@@ -1,7 +1,7 @@
 /**
  * Rotas LGPD da própria conta (Fase 8) — contrato para o frontend:
  *
- * GET  /api/me/data-export
+ * POST /api/me/data-export { password } (step-up)
  *   Autenticada (qualquer papel). Baixa JSON completo dos próprios dados
  *   (Content-Disposition: attachment). Sem hash/token/chaves push, sem
  *   dados de terceiros. Acesso auditado (`lgpd.data_export`).
@@ -42,13 +42,18 @@ async function ownUserRow(userId: number) {
   return user;
 }
 
-privacyRouter.get(
+privacyRouter.post(
   '/me/data-export',
   requireAuth,
   sensitiveLimiter,
   asyncHandler(async (req, res) => {
     const me = authUser(req);
-    const data = await exportOwnData(await ownUserRow(me.id));
+    const body = parseBody(z.object({ password: z.string().min(1, 'Informe sua senha.') }), req);
+    const user = await ownUserRow(me.id);
+    if (!(await verifyPassword(body.password, user.passwordHash))) {
+      throw badRequest('Senha incorreta. Exportação não gerada.');
+    }
+    const data = await exportOwnData(user);
     await logAudit({
       userId: me.id,
       action: 'lgpd.data_export',

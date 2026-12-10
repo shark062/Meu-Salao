@@ -104,7 +104,7 @@ export async function getSettingsRow(): Promise<SettingsRow | null> {
 
 export function publicSettings(row: SettingsRow | null) {
   return {
-    salonName: row?.salonName ?? 'Meu Salão',
+    salonName: row?.salonName ?? 'Erides Souza Estúdio',
     logoUrl: row?.logoUrl ?? null,
     address: row?.address ?? null,
     phone: row?.phone ?? null,

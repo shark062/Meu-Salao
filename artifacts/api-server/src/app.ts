@@ -9,7 +9,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { ZodError } from 'zod';
-import { ApiError } from './lib/errors.js';
+import { ApiError, safeErrorMessage } from './lib/errors.js';
 import { adminRouter } from './routes/admin.js';
 import { automationsRouter } from './routes/automations.js';
 import { campaignsRouter } from './routes/campaigns.js';
@@ -22,6 +22,7 @@ import { professionalsRouter } from './routes/professionals.js';
 import { servicesAdminRouter } from './routes/services-admin.js';
 import { authRouter } from './routes/auth.js';
 import { healthRouter } from './routes/health.js';
+import { requireAdmin } from './middlewares/auth.js';
 import { meRouter } from './routes/me.js';
 import { salonRouter } from './routes/salon.js';
 import { backupRouter } from './routes/backup.js';
@@ -87,10 +88,7 @@ export function createApp() {
     }),
   );
 
-  // Restore de backup (admin) recebe o JSON completo do salão: limite
-  // maior só nessa rota; o restante da API segue em 2mb.
-  app.use('/api/admin/backup/restore', express.json({ limit: '64mb' }));
-  app.use(express.json({ limit: '2mb' }));
+  // (parsers registrados mais abaixo, depois do rate limit)
 
   // Respostas da API carregam dado pessoal/financeiro: nunca cachear.
   app.use('/api', (_req, res, next) => {
@@ -111,6 +109,10 @@ export function createApp() {
   app.use(healthRouter);
 
   app.use('/api', generalLimiter);
+  // Restore de backup (admin): auth ANTES do parser de 64mb, para
+  // cliente não autenticado não custar parse/memória (anti-DoS).
+  app.use('/api/admin/backup/restore', ...requireAdmin, express.json({ limit: '64mb' }));
+  app.use(express.json({ limit: '2mb' }));
   app.use('/api', healthRouter);
   app.use('/api/auth', authRouter);
   // Fase 8 complementar: importação de contatos antes do cadastro de
@@ -169,7 +171,7 @@ export function createApp() {
       JSON.stringify({
         level: 'error',
         event: 'http.unhandled_error',
-        error: err instanceof Error ? err.message : String(err),
+        error: safeErrorMessage(err),
       }),
     );
     return res

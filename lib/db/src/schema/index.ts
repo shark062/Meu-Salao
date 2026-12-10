@@ -1142,7 +1142,7 @@ export const pushSubscriptionsTable = pgTable(
 export const salonSettingsTable = pgTable('salon_settings', {
   // Singleton: sempre a linha id = 1.
   id: integer('id').primaryKey().default(1),
-  salonName: text('salon_name').notNull().default('Meu Salão'),
+  salonName: text('salon_name').notNull().default('Erides Souza Estúdio'),
   logoUrl: text('logo_url'),
   address: text('address'),
   phone: text('phone'),

@@ -423,7 +423,8 @@ galleryRouter.get(
       .select()
       .from(galleryPhotosTable)
       .where(and(...conditions))
-      .orderBy(desc(galleryPhotosTable.createdAt), desc(galleryPhotosTable.id));
+      .orderBy(desc(galleryPhotosTable.createdAt), desc(galleryPhotosTable.id))
+      .limit(200);
     const visible = await visiblePhotos(rows);
     const client = await ownClient(me.id);
     const items = await serializePhotos(visible, client?.id ?? null);

@@ -31,7 +31,7 @@ import {
   usersTable,
   type ConsentKind,
 } from '@workspace/db';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, lte, ne, sql } from 'drizzle-orm';
 import {
   CONSENT_KINDS,
   anamnesisStatusForClient,
@@ -432,7 +432,7 @@ async function ownProfessional(executor: DbExecutor, userId: number) {
   const [professional] = await executor
     .select()
     .from(professionalsTable)
-    .where(eq(professionalsTable.userId, userId))
+    .where(and(eq(professionalsTable.userId, userId), eq(professionalsTable.isActive, true)))
     .limit(1);
   return professional ?? null;
 }
@@ -452,6 +452,10 @@ async function professionalAttendsClient(
       and(
         eq(appointmentsTable.clientId, clientId),
         eq(appointmentsTable.professionalId, professional.id),
+        ne(appointmentsTable.status, 'cancelado'),
+        // Janela de acesso: atendimento recente ou próximo (LGPD).
+        gte(appointmentsTable.startsAt, new Date(Date.now() - 730 * 86400000)),
+        lte(appointmentsTable.startsAt, new Date(Date.now() + 180 * 86400000)),
       ),
     )
     .limit(1);
@@ -1466,10 +1470,22 @@ anamnesisRouter.get(
   '/admin/documents',
   ...requireAdmin,
   asyncHandler(async (_req, res) => {
+    // Lista sem pdf_data/content (pesados/sensíveis): só metadados.
     const docs = await db
-      .select()
+      .select({
+        id: documentsTable.id, publicId: documentsTable.publicId,
+        clientId: documentsTable.clientId, appointmentId: documentsTable.appointmentId,
+        anamnesisId: documentsTable.anamnesisId, kind: documentsTable.kind,
+        title: documentsTable.title, version: documentsTable.version,
+        status: documentsTable.status, integrityHash: documentsTable.integrityHash,
+        supersedesId: documentsTable.supersedesId,
+        hasPdf: sql<boolean>`${documentsTable.pdfData} is not null and length(${documentsTable.pdfData}) > 0`,
+        finalizedAt: documentsTable.finalizedAt,
+        createdAt: documentsTable.createdAt, updatedAt: documentsTable.updatedAt,
+      })
       .from(documentsTable)
-      .orderBy(desc(documentsTable.id));
+      .orderBy(desc(documentsTable.id))
+      .limit(500);
     const clientIds = [...new Set(docs.map((doc) => doc.clientId))];
     const clients = clientIds.length
       ? await db
@@ -1480,7 +1496,7 @@ anamnesisRouter.get(
     const clientName = new Map(clients.map((row) => [row.id, row.name]));
     res.json(
       docs.map((doc) => ({
-        ...serializeDocumentSummary(doc),
+        ...doc,
         clientName: clientName.get(doc.clientId) ?? null,
       })),
     );
@@ -1822,7 +1838,7 @@ anamnesisRouter.post(
       }));
 
       const pdfBytes = await generateDocumentPdf({
-        salonName: settings?.salonName ?? 'Meu Salão',
+        salonName: settings?.salonName ?? 'Erides Souza Estúdio',
         salonAddress: settings?.address ?? null,
         salonPhone: settings?.whatsapp ?? settings?.phone ?? null,
         title: doc.title,

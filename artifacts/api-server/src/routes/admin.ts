@@ -11,13 +11,14 @@ import {
   productsTable,
   professionalsTable,
   servicesTable,
+  sessionsTable,
   usersTable,
 } from '@workspace/db';
-import { and, asc, count, desc, eq, gte, lt, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gte, isNull, lt, type SQL } from 'drizzle-orm';
 import { logAudit } from '../lib/audit.js';
 import { cashEffect, computeSummary, resolvePeriod } from '../lib/financial.js';
 import { currentMonthKey, dayKey, monthKey, salonDayRange, todayKey, toDateOnly } from '../lib/dates.js';
-import { asyncHandler, conflict, notFound } from '../lib/errors.js';
+import { asyncHandler, badRequest, conflict, notFound } from '../lib/errors.js';
 import { clientIp } from '../lib/session.js';
 import { dateOnlySchema, parseBody, parseIdParam, parseQuery } from '../lib/validation.js';
 import { authUser, requireAdmin } from '../middlewares/auth.js';
@@ -423,6 +424,12 @@ adminRouter.patch(
       .where(eq(usersTable.id, id))
       .returning();
     if (!updated) throw notFound('Usuário não encontrado.');
+    const rank = { client: 1, professional: 2, admin: 3 } as const;
+    if (rank[role] < rank[target.role]) {
+      // Rebaixamento revoga sessões; promoção mantém (papel é relido).
+      await db.update(sessionsTable).set({ revokedAt: new Date() })
+        .where(and(eq(sessionsTable.userId, id), isNull(sessionsTable.revokedAt)));
+    }
     await logAudit({
       userId: me.id,
       action: 'user.role_change',
@@ -439,6 +446,37 @@ adminRouter.patch(
       isActive: updated.isActive,
       createdAt: updated.createdAt,
     });
+  }),
+);
+
+// Desativar/reativar conta (corta acesso e revoga sessões na hora).
+adminRouter.patch(
+  '/admin/users/:id/active',
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const id = parseIdParam(req);
+    const { isActive } = parseBody(z.object({ isActive: z.boolean() }), req);
+    if (id === me.id && !isActive) throw badRequest('Você não pode desativar a própria conta.');
+    const [target] = await db.select().from(usersTable).where(eq(usersTable.id, id)).limit(1);
+    if (!target) throw notFound('Usuário não encontrado.');
+    if (!isActive && target.role === 'admin' && target.isActive) {
+      const [admins] = await db.select({ total: count() }).from(usersTable)
+        .where(and(eq(usersTable.role, 'admin'), eq(usersTable.isActive, true)));
+      if ((admins?.total ?? 0) <= 1) throw conflict('Não é possível desativar o último administrador.');
+    }
+    const [updated] = await db.update(usersTable).set({ isActive })
+      .where(eq(usersTable.id, id)).returning();
+    if (!updated) throw notFound('Usuário não encontrado.');
+    if (!isActive) {
+      await db.update(sessionsTable).set({ revokedAt: new Date() })
+        .where(and(eq(sessionsTable.userId, id), isNull(sessionsTable.revokedAt)));
+    }
+    await logAudit({
+      userId: me.id,
+      action: isActive ? 'user.activate' : 'user.deactivate',
+      entity: 'users', entityId: id, ip: clientIp(req),
+    });
+    res.json({ id: updated.id, isActive: updated.isActive });
   }),
 );
 

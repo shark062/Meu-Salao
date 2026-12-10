@@ -30,20 +30,27 @@ if (!connectionString) {
   );
 }
 
-/** SSL fora de localhost (padrão Neon); `sslmode=disable` desliga explicitamente. */
+/**
+ * SSL fora de localhost COM verificação de certificado.
+ * `sslmode=disable` só é aceito fora de produção; host interno do
+ * Render (sem domínio, rede privada) não usa TLS. URL inválida em
+ * produção falha fechada em vez de cair para conexão plana.
+ */
 function sslConfig(url: string): pg.PoolConfig['ssl'] {
-  try {
-    const parsed = new URL(url);
-    if (parsed.searchParams.get('sslmode') === 'disable') return undefined;
-    const host = parsed.hostname;
-    if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
-      return undefined;
-    }
-  } catch {
-    // URL não parseável: deixa o pg reportar o erro de conexão.
+  const isProd = process.env.NODE_ENV === 'production';
+  let parsed: URL;
+  try { parsed = new URL(url); } catch {
+    if (isProd) throw new Error('DATABASE_URL inválida em produção.');
     return undefined;
   }
-  return { rejectUnauthorized: false };
+  const host = parsed.hostname;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return undefined;
+  if (!host.includes('.')) return undefined; // hostname interno (Render)
+  if (parsed.searchParams.get('sslmode') === 'disable') {
+    if (isProd) throw new Error('sslmode=disable não é permitido em produção.');
+    return undefined;
+  }
+  return { rejectUnauthorized: true };
 }
 
 export const pool = new pg.Pool({
@@ -526,7 +533,7 @@ CREATE TABLE IF NOT EXISTS message_templates (
 
 CREATE TABLE IF NOT EXISTS salon_settings (
   id integer PRIMARY KEY DEFAULT 1,
-  salon_name text NOT NULL DEFAULT 'Meu Salão',
+  salon_name text NOT NULL DEFAULT 'Erides Souza Estúdio',
   logo_url text,
   address text,
   phone text,
@@ -1060,6 +1067,17 @@ CREATE INDEX IF NOT EXISTS appointment_fees_financial_transaction_idx
   ON appointment_fees (financial_transaction_id);
 `;
 
+const MIGRATIONS_SQL_PART_8 = /* sql */ `
+-- Identidade oficial (2026-12-10): Erides Souza Estúdio.
+-- Bancos já criados com o nome provisório são corrigidos; um nome
+-- personalizado diferente é preservado.
+ALTER TABLE salon_settings
+  ALTER COLUMN salon_name SET DEFAULT 'Erides Souza Estúdio';
+UPDATE salon_settings
+   SET salon_name = 'Erides Souza Estúdio', updated_at = now()
+ WHERE salon_name = 'Meu Salão';
+`;
+
 /** Executa todo o DDL idempotente numa única transação. Seguro rodar a cada boot. */
 export async function runMigrations(): Promise<void> {
   const client = await pool.connect();
@@ -1072,6 +1090,7 @@ export async function runMigrations(): Promise<void> {
     await client.query(MIGRATIONS_SQL_PART_5);
     await client.query(MIGRATIONS_SQL_PART_6);
     await client.query(MIGRATIONS_SQL_PART_7);
+    await client.query(MIGRATIONS_SQL_PART_8);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);

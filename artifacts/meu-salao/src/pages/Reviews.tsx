@@ -160,19 +160,22 @@ function downloadReviewImage(review: Review, salonName: string) {
   canvas.width = 1080; canvas.height = 1080;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+  const draw = (logo: HTMLImageElement | null) => {
   const bg = ctx.createLinearGradient(0, 0, 1080, 1080);
   bg.addColorStop(0, '#171717'); bg.addColorStop(1, '#241d12');
   ctx.fillStyle = bg; ctx.fillRect(0, 0, 1080, 1080);
   ctx.strokeStyle = '#c5a15b'; ctx.lineWidth = 6;
   ctx.strokeRect(48, 48, 984, 984);
   ctx.textAlign = 'center';
+  // Logo oficial do salão no topo da arte.
+  if (logo) ctx.drawImage(logo, 540 - 115, 64, 230, 230);
   ctx.fillStyle = '#d8b66b';
-  ctx.font = 'bold 64px Georgia, serif';
-  ctx.fillText(salonName.toUpperCase(), 540, 190);
-  ctx.font = '92px Georgia, serif';
-  ctx.fillText('★★★★★'.slice(0, review.rating) + '☆☆☆☆☆'.slice(0, 5 - review.rating), 540, 340);
+  ctx.font = 'bold 46px Georgia, serif';
+  ctx.fillText(salonName.toUpperCase(), 540, logo ? 356 : 190);
+  ctx.font = '84px Georgia, serif';
+  ctx.fillText('★★★★★'.slice(0, review.rating) + '☆☆☆☆☆'.slice(0, 5 - review.rating), 540, logo ? 466 : 340);
   ctx.fillStyle = '#f4eee5';
-  ctx.font = 'italic 46px Georgia, serif';
+  ctx.font = 'italic 44px Georgia, serif';
   const words = `“${review.comment || 'Atendimento avaliado com carinho.'}”`.split(' ');
   const lines: string[] = [];
   let line = '';
@@ -181,7 +184,7 @@ function downloadReviewImage(review: Review, salonName: string) {
     else line += ' ' + w;
   }
   if (line.trim()) lines.push(line.trim());
-  lines.slice(0, 6).forEach((l, i) => ctx.fillText(l, 540, 480 + i * 64));
+  lines.slice(0, 5).forEach((l, i) => ctx.fillText(l, 540, (logo ? 566 : 480) + i * 60));
   ctx.fillStyle = '#d8b66b';
   ctx.font = 'bold 42px Georgia, serif';
   const author = review.publishIdentity === 'anonymous' || !review.publishConsent
@@ -198,6 +201,11 @@ function downloadReviewImage(review: Review, salonName: string) {
     a.href = url; a.download = `avaliacao-${review.id}.png`; a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
   }, 'image/png');
+  };
+  const logo = new Image();
+  logo.onload = () => draw(logo);
+  logo.onerror = () => draw(null);
+  logo.src = '/logo.png';
 }
 
 export function AdminReviewsPage({ salonName }: { salonName: string }) {

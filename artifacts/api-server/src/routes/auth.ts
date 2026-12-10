@@ -337,13 +337,14 @@ authRouter.post(
         const link = base
           ? `${base}/redefinir-senha?token=${encodeURIComponent(token)}`
           : `/redefinir-senha?token=${encodeURIComponent(token)}`;
-        await sendEmail(
+        // Envio assíncrono: resposta não espera o SMTP (anti-timing).
+        void sendEmail(
           user.email,
-          'Redefinição de senha — Meu Salão',
+          'Redefinição de senha — Erides Souza Estúdio',
           [
             `Olá, ${user.name}.`,
             '',
-            'Recebemos um pedido para redefinir a sua senha do Meu Salão.',
+            'Recebemos um pedido para redefinir a sua senha do Erides Souza Estúdio.',
             `Acesse o link abaixo em até 1 hora para criar uma nova senha:`,
             link,
             '',

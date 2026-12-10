@@ -580,7 +580,7 @@ export function PrivacySection() {
   async function exportData() {
     setBusy('export'); setMsg(null);
     try {
-      await downloadMyDataExport();
+      await downloadMyDataExport(password);
       setMsg({ kind: 'success', text: 'Arquivo com os seus dados gerado. Confira a pasta de downloads do aparelho.' });
     } catch (e) { setMsg({ kind: 'error', text: errMsg(e) }); } finally { setBusy(''); }
   }
@@ -606,7 +606,11 @@ export function PrivacySection() {
         preservados sem o seu cadastro, conforme a política de retenção.
       </p>
       {msg && <div className="mt-4"><Notice kind={msg.kind}>{msg.text}</Notice></div>}
-      <button type="button" className="btn-ghost mt-4" disabled={Boolean(busy)} onClick={() => void exportData()}>
+      <div className="mt-4 max-w-sm">
+        <TextField label="Sua senha (para exportar)" type="password" autoComplete="current-password"
+          value={password} onChange={setPassword} />
+      </div>
+      <button type="button" className="btn-ghost mt-4" disabled={Boolean(busy) || !password} onClick={() => void exportData()}>
         <Download size={17} aria-hidden /> {busy === 'export' ? 'Gerando arquivo…' : 'Baixar meus dados (JSON)'}
       </button>
       <hr className="gold-line my-5" />
@@ -647,7 +651,7 @@ export function BackupPage() {
   async function download() {
     setBusy('download'); setMsg(null);
     try {
-      await downloadAdminBackup();
+      await downloadAdminBackup(password);
       setMsg({ kind: 'success', text: 'Backup gerado. Guarde o arquivo em local seguro, fora deste aparelho.' });
     } catch (e) { setMsg({ kind: 'error', text: errMsg(e) }); } finally { setBusy(''); }
   }
@@ -658,7 +662,7 @@ export function BackupPage() {
     try {
       const parsed: unknown = JSON.parse(await file.text());
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('O arquivo não parece um backup do Meu Salão (JSON inválido).');
+        throw new Error('O arquivo não parece um backup do Erides Souza Estúdio (JSON inválido).');
       }
       const rec = parsed as Record<string, unknown>;
       const manifest = (rec['manifest'] && typeof rec['manifest'] === 'object'
@@ -698,7 +702,11 @@ export function BackupPage() {
             Arquivo JSON versionado com os dados do salão (sem senhas, sessões ou tokens).
             Guarde fora do servidor e teste a restauração em um banco descartável.
           </p>
-          <button type="button" className="btn-gold mt-4" disabled={Boolean(busy)} onClick={() => void download()}>
+          <div className="mt-4 max-w-sm">
+            <TextField label="Sua senha de administradora" type="password" autoComplete="current-password"
+              value={password} onChange={setPassword} />
+          </div>
+          <button type="button" className="btn-gold mt-4" disabled={Boolean(busy) || !password} onClick={() => void download()}>
             <Download size={17} aria-hidden /> {busy === 'download' ? 'Gerando backup…' : 'Baixar backup completo'}
           </button>
         </GlassCard>

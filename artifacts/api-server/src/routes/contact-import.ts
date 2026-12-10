@@ -45,7 +45,7 @@ import {
   type NormalizedContact,
   type RawContact,
 } from '../lib/contact-import.js';
-import { asyncHandler, badRequest } from '../lib/errors.js';
+import { asyncHandler, badRequest, safeErrorMessage } from '../lib/errors.js';
 import { clientIp } from '../lib/session.js';
 import { normalizePhoneBR, parseBody } from '../lib/validation.js';
 import { authUser, requireAdminOrProfessional } from '../middlewares/auth.js';
@@ -157,8 +157,11 @@ contactImportRouter.post(
         emails: item.emails,
         status: item.status,
         existingClientId: item.existingClientId,
-        existingClientName: item.existingClientName,
-        conflicts: item.conflicts,
+        // Profissional não sonda a base: sem nome/valores existentes.
+        existingClientName: me.role === 'admin' ? item.existingClientName : null,
+        conflicts: me.role === 'admin'
+          ? item.conflicts
+          : item.conflicts.map((c) => ({ field: c.field })),
         errors: item.errors,
       })),
       summary,
@@ -331,6 +334,12 @@ contactImportRouter.post(
                 message: 'Cliente existente indicada não foi encontrada.',
               };
             }
+            if (me.role !== 'admin' && !matches.some((c) => c.id === target!.id)) {
+              return {
+                index, status: 'conflict', clientId: target.id,
+                message: 'O contato não corresponde à ficha indicada. Nada foi alterado.',
+              };
+            }
             const other = matches.find((c) => c.id !== target!.id);
             if (other) {
               return {
@@ -423,7 +432,7 @@ contactImportRouter.post(
             level: 'error',
             event: 'clients.import_item_failed',
             index,
-            error: err instanceof Error ? err.message : String(err),
+            error: safeErrorMessage(err),
           }),
         );
       }

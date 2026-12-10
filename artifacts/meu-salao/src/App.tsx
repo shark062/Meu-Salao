@@ -235,6 +235,7 @@ function Shell() {
             className="btn-ghost !min-h-11 !min-w-11 !px-3 shrink-0" onClick={() => setMenuOpen(true)}>
             <Menu size={22} aria-hidden />
           </button>
+          <img src={salon.logoUrl || '/logo.png'} alt="" className="w-11 h-11 object-contain shrink-0" aria-hidden />
           <div className="flex-1 min-w-0">
             <p className="font-display font-bold truncate gold-text" style={{ letterSpacing: '.12em' }}>
               {salonName.toUpperCase()}
@@ -270,10 +271,7 @@ function Shell() {
             className="glass-strong anim-slide-in absolute left-0 top-0 h-full w-[85vw] max-w-xs !rounded-none !rounded-r-[var(--radius)] p-5 overflow-y-auto flex flex-col">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                {salon.logoUrl
-                  ? <img src={salon.logoUrl} alt="" className="gold-ring rounded-full object-cover w-12 h-12" />
-                  : <span className="gold-ring rounded-full w-12 h-12 flex items-center justify-center font-display gold-text font-bold shrink-0"
-                      style={{ background: 'linear-gradient(145deg,#292929,#111111)' }} aria-hidden>MS</span>}
+                <img src={salon.logoUrl || '/logo.png'} alt="" className="w-14 h-14 object-contain shrink-0" />
                 <div className="min-w-0">
                   <p className="font-display font-bold truncate" style={{ letterSpacing: '.1em' }}>{salonName.toUpperCase()}</p>
                   <p className="text-muted text-xs truncate">{user.name} • {isAdmin ? 'Administração' : user.role === 'professional' ? 'Profissional' : 'Cliente'}</p>

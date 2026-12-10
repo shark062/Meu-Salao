@@ -171,7 +171,7 @@ export async function announcePromotion(
       .where(eq(messageTemplatesTable.key, 'promocao_nova'))
       .limit(1),
   ]);
-  const salonName = settingsRows[0]?.salonName ?? 'Meu Salão';
+  const salonName = settingsRows[0]?.salonName ?? 'Erides Souza Estúdio';
   const templateRow = templateRows[0];
   const fallback = DEFAULT_MESSAGE_TEMPLATES.promocao_nova!;
   const templateBody = templateRow?.isActive ? templateRow.body : fallback.body;

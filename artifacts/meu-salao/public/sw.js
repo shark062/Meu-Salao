@@ -1,7 +1,7 @@
 /* Meu Salão — service worker NETWORK-FIRST.
    HTML e arquivos de nome fixo: rede primeiro, cache só como reserva offline.
    /api NUNCA é cacheado. Assets com hash do Vite também vão à rede primeiro. */
-const CACHE = 'meu-salao-v2';
+const CACHE = 'erides-souza-v4';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());
@@ -25,7 +25,8 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     fetch(request)
       .then((response) => {
-        if (response.ok) {
+        // Nunca cachear URL com token (ex.: redefinição de senha).
+        if (response.ok && !url.searchParams.has('token')) {
           const copy = response.clone();
           caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {});
         }
@@ -64,7 +65,11 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const target = (event.notification.data && event.notification.data.url) || '/';
+  let target = '/';
+  try {
+    const u = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin);
+    if (u.origin === self.location.origin) target = u.pathname + u.search;
+  } catch { target = '/'; }
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {

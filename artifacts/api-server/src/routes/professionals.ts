@@ -24,9 +24,10 @@ import {
   scheduleBlocksTable,
   servicesTable,
   clientsTable,
+  sessionsTable,
   usersTable,
 } from '@workspace/db';
-import { and, asc, desc, eq, gt, gte, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { logAudit } from '../lib/audit.js';
 import { salonDayRange } from '../lib/dates.js';
 import { asyncHandler, badRequest, conflict, isUniqueViolation, notFound } from '../lib/errors.js';
@@ -514,7 +515,7 @@ professionalsRouter.get(
       conditions.push(eq(professionalsTable.isActive, query.active === 'true'));
     }
     if (query.q) {
-      const term = `%${query.q}%`;
+      const term = `%${query.q.replace(/[%_\\]/g, '\\$&')}%`;
       const digits = query.q.replace(/\D/g, '');
       const search: SQL[] = [
         ilike(professionalsTable.name, term),
@@ -678,6 +679,11 @@ async function setProfessionalActive(
     .where(eq(professionalsTable.id, id))
     .returning();
   if (!updated) throw notFound('Profissional não encontrada.');
+  if (!isActive && updated.userId) {
+    // Desativar corta o acesso na hora: sessões da conta revogadas.
+    await db.update(sessionsTable).set({ revokedAt: new Date() })
+      .where(and(eq(sessionsTable.userId, updated.userId), isNull(sessionsTable.revokedAt)));
+  }
   if (before.isActive !== isActive) {
     await logAudit({
       userId: authUser(req).id,

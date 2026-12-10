@@ -356,7 +356,10 @@ function getTransporter(config: SmtpConfig): Transporter {
     ...(config.user ? { auth: { user: config.user, pass: config.password } } : {}),
     // STARTTLS oportunista do nodemailer quando o servidor oferece;
     // SMTP_REQUIRE_TLS=true força (recomendado fora de teste local).
-    requireTLS: env('SMTP_REQUIRE_TLS') === 'true',
+    // TLS obrigatório por padrão (credencial nunca em texto puro);
+    // SMTP_REQUIRE_TLS=false só para servidor local de teste.
+    requireTLS: env('SMTP_REQUIRE_TLS') !== 'false'
+      && config.host !== 'localhost' && config.host !== '127.0.0.1',
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 30_000,

@@ -45,8 +45,8 @@ function spDate(offsetDays) {
     .format(new Date(Date.now() + offsetDays * 86400000));
 }
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==';
-const JPEG = `data:image/jpeg;base64,${Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(64)]).toString('base64')}`;
-const WEBP = `data:image/webp;base64,${Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(16)]).toString('base64')}`;
+const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDpKKKK+aPXP//Z';
+const WEBP = 'data:image/webp;base64,UklGRjYAAABXRUJQVlA4ICoAAACQAQCdASoCAAIAAUAmJaACdLoAA5gA/u7p3/5sD8g/f72s/w5U+nbYAAA=';
 
 async function startInstance(apiPort, dbPort) {
   const db = await PGlite.create();
@@ -322,7 +322,7 @@ try {
   // ---- IDOR / isolamento ----
   const joanaCancelMaria = await req('POST', `/me/appointments/${mariaBooking.data.id}/cancel`, { token: tokJoana, body: {} });
   const joanaDoc = await req('GET', `/me/documents/${mariaDocId}`, { token: tokJoana });
-  const clientBackup = await req('GET', '/admin/backup', { token: tokMaria });
+  const clientBackup = await req('POST', '/admin/backup', { token: tokMaria, body: { password: 'senha-maria-123' } });
   check('IDOR: outra cliente não cancela agendamento nem vê documento (404); backup cliente 403',
     joanaCancelMaria.status === 404 && joanaDoc.status === 404 && clientBackup.status === 403);
 
@@ -429,7 +429,7 @@ try {
     importOne.data.created === 1 && novosDepoisUm.length === 1 && novosDepoisUm[0].name === 'Novo Um',
     JSON.stringify(importOne.data));
   // Todos os selecionados de uma vez: create/update_missing/skip/conflict/error.
-  const importAll = await req('POST', '/admin/clients/import', { token: regBia.data.token, body: { items: [
+  const importAll = await req('POST', '/admin/clients/import', { token: tokAdmin, body: { items: [
     { name: 'Novo Dois', whatsapp: '5511911110012', email: 'novo.dois@exemplo.com', action: 'create' },
     { name: 'Novo Tres', whatsapp: '5511911110013', action: 'create' },
     { name: 'Sem Conta', whatsapp: '5511900000000', email: 'sem.conta@exemplo.com', action: 'update_missing', existingClientId: semConta.data.id },
@@ -937,7 +937,7 @@ try {
     [forgot, resetExpired, resetOk, resetReuse, carlaOldSession, carlaLoginNew, carlaLoginOld].map((r) => r.status).join(','));
 
   // ---- LGPD exportação ----
-  const exportMaria = await req('GET', '/me/data-export', { token: tokMaria });
+  const exportMaria = await req('POST', '/me/data-export', { token: tokMaria, body: { password: 'senha-maria-123' } });
   const exportText = JSON.stringify(exportMaria.data);
   check('exportação Maria completa (conta/anamnese/documento/financeiro) sem segredos nem terceiros',
     exportMaria.status === 200 && exportMaria.data.conta.email === 'maria@teste.com' &&
@@ -947,8 +947,8 @@ try {
     !exportText.includes('joana@teste.com') &&
     (exportMaria.headers.get('content-disposition') ?? '').includes('attachment'),
     exportText.slice(0, 250));
-  const exportJoana = await req('GET', '/me/data-export', { token: tokJoana });
-  const export401 = await req('GET', '/me/data-export');
+  const exportJoana = await req('POST', '/me/data-export', { token: tokJoana, body: { password: 'senha-joana-123' } });
+  const export401 = await req('POST', '/me/data-export', { body: { password: 'x' } });
   check('exportação isolada por titular; sem login 401',
     exportJoana.data.conta.email === 'joana@teste.com' && !JSON.stringify(exportJoana.data).includes('maria@teste.com') &&
     export401.status === 401);
@@ -956,7 +956,7 @@ try {
   check('exportação auditada', exportAudit >= 2);
 
   // ---- Backup + restore em banco descartável ----
-  const backupRes = await req('GET', '/admin/backup', { token: tokAdmin });
+  const backupRes = await req('POST', '/admin/backup', { token: tokAdmin, body: { password: 'senha-admin-teste-123' } });
   const backup = backupRes.data;
   const canonical = (v) => {
     if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';

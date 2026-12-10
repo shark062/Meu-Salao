@@ -15,6 +15,7 @@
  */
 import { connect as netConnect, type Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
+import { safeErrorMessage } from './errors.js';
 
 export interface MailResult {
   configured: boolean;
@@ -119,6 +120,11 @@ async function sendViaSmtp(
 
     let ehlo = await command(socket, 'EHLO meu-salao', [250]);
 
+    if (!config.secure && !/STARTTLS/i.test(ehlo)
+        && config.host !== 'localhost' && config.host !== '127.0.0.1') {
+      // Sem STARTTLS a credencial iria em texto puro: falha fechada.
+      throw new Error('Servidor SMTP sem STARTTLS: envio recusado por segurança.');
+    }
     if (!config.secure && /STARTTLS/i.test(ehlo)) {
       await command(socket, 'STARTTLS', [220]);
       socket = tlsConnect({ socket, servername: config.host });
@@ -166,16 +172,16 @@ async function sendViaSmtp(
 export async function sendEmail(to: string, subject: string, text: string): Promise<MailResult> {
   const config = getSmtpConfig();
   if (!config) {
-    logStructured('email.not_configured', { to, subject });
+    logStructured('email.not_configured', {});
     return { configured: false, sent: false };
   }
   try {
     await sendViaSmtp(config, to, subject, text);
-    logStructured('email.sent', { to, subject });
+    logStructured('email.sent', {});
     return { configured: true, sent: true };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Falha desconhecida no SMTP.';
-    console.error(JSON.stringify({ level: 'error', event: 'email.failed', to, subject, error: message }));
+    console.error(JSON.stringify({ level: 'error', event: 'email.failed', error: safeErrorMessage(message) }));
     return { configured: true, sent: false, error: message };
   }
 }

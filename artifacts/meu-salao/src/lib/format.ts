@@ -51,7 +51,7 @@ export function duration(minutes: number | null | undefined): string {
 
 export function initials(name: string | null | undefined): string {
   const parts = (name ?? '').trim().split(/\s+/).filter(Boolean);
-  if (!parts.length) return 'MS';
+  if (!parts.length) return 'ES';
   return ((parts[0]?.[0] ?? '') + (parts.length > 1 ? (parts[parts.length - 1]?.[0] ?? '') : '')).toUpperCase();
 }
 

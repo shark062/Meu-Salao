@@ -204,7 +204,7 @@ productsRouter.get(
       );
     }
     if (query.q) {
-      const term = `%${query.q}%`;
+      const term = `%${query.q.replace(/[%_\\]/g, '\\$&')}%`;
       const condition = or(
         ilike(productsTable.name, term),
         ilike(productsTable.category, term),

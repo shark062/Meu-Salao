@@ -1250,12 +1250,19 @@ export async function fetchMyRecord(): Promise<Prontuario> {
 }
 
 /** Baixa binário autenticado (PDF) e dispara o download no navegador. */
-export async function downloadAuthenticatedFile(path: string, fallbackName: string): Promise<void> {
+export async function downloadAuthenticatedFile(
+  path: string, fallbackName: string, password?: string,
+): Promise<void> {
   const token = getToken();
   let res: Response;
   try {
     res = await fetch(`${BASE}${path}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      method: password ? 'POST' : 'GET',
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(password ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: password ? JSON.stringify({ password }) : undefined,
     });
   } catch {
     throw new ApiError('Não foi possível conectar ao servidor. Verifique sua internet e tente novamente.', 0);
@@ -2200,8 +2207,8 @@ export async function fetchProfessionalReport(id: Id, params: ReportPeriodParams
 /* ---------- LGPD: meus dados ---------- */
 
 /** GET /api/me/data-export — baixa o JSON dos próprios dados. */
-export function downloadMyDataExport(): Promise<void> {
-  return downloadAuthenticatedFile('/api/me/data-export', 'meus-dados-meu-salao.json');
+export function downloadMyDataExport(password: string): Promise<void> {
+  return downloadAuthenticatedFile('/api/me/data-export', 'meus-dados-meu-salao.json', password);
 }
 
 /** POST /api/me/account/delete — exige senha + confirmação textual exata. */
@@ -2213,8 +2220,8 @@ export async function deleteMyAccount(password: string, confirmation: string): P
 /* ---------- Backup (somente admin) ---------- */
 
 /** GET /api/admin/backup — baixa o backup completo versionado (JSON). */
-export function downloadAdminBackup(): Promise<void> {
-  return downloadAuthenticatedFile('/api/admin/backup', 'meu-salao-backup.json');
+export function downloadAdminBackup(password: string): Promise<void> {
+  return downloadAuthenticatedFile('/api/admin/backup', 'meu-salao-backup.json', password);
 }
 
 /** POST /api/admin/backup/restore — só em banco vazio; confirmação + senha. */

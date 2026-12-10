@@ -221,7 +221,7 @@ clientsRouter.get(
       conditions.push(eq(clientsTable.isActive, query.active === 'true'));
     }
     if (query.q) {
-      const term = `%${query.q}%`;
+      const term = `%${query.q.replace(/[%_\\]/g, '\\$&')}%`;
       const digits = query.q.replace(/\D/g, '');
       const search: SQL[] = [
         ilike(clientsTable.name, term),
@@ -401,7 +401,7 @@ clientsRouter.patch(
         action: 'client.update',
         entity: 'clients',
         entityId: id,
-        metadata: { changes },
+        metadata: { changedFields: Object.keys(changes) },
         ip: clientIp(req),
       });
     }
