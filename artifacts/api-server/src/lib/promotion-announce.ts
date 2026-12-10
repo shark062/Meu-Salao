@@ -161,16 +161,14 @@ export async function announcePromotion(
   }
 
   // --- WhatsApp: consentimento + preferência + número válido. ---
-  const [consentMap, prefsMap, settingsRows, templateRows] = await Promise.all([
-    marketingConsentMap(clients.map((c) => c.id), tx),
-    preferencesForUsers(tx, userIds),
-    tx.select().from(salonSettingsTable).where(eq(salonSettingsTable.id, 1)).limit(1),
-    tx
-      .select()
-      .from(messageTemplatesTable)
-      .where(eq(messageTemplatesTable.key, 'promocao_nova'))
-      .limit(1),
-  ]);
+  const consentMap = await marketingConsentMap(clients.map((c) => c.id), tx);
+  const prefsMap = await preferencesForUsers(tx, userIds);
+  const settingsRows = await tx.select().from(salonSettingsTable).where(eq(salonSettingsTable.id, 1)).limit(1);
+  const templateRows = await tx
+    .select()
+    .from(messageTemplatesTable)
+    .where(eq(messageTemplatesTable.key, 'promocao_nova'))
+    .limit(1);
   const salonName = settingsRows[0]?.salonName ?? 'Erides Souza Estúdio';
   const templateRow = templateRows[0];
   const fallback = DEFAULT_MESSAGE_TEMPLATES.promocao_nova!;

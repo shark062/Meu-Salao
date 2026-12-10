@@ -88,10 +88,8 @@ export async function anamnesisStatusForClient(
   executor: DbExecutor,
   clientId: number,
 ): Promise<AnamnesisValidity & { formId: number | null; riskFlags: string[] }> {
-  const [form, months] = await Promise.all([
-    latestSignedForm(executor, clientId),
-    getValidityMonths(executor),
-  ]);
+  const form = await latestSignedForm(executor, clientId);
+  const months = await getValidityMonths(executor);
   return {
     ...validityFromSignedAt(form?.signedAt ?? null, months),
     formId: form?.id ?? null,

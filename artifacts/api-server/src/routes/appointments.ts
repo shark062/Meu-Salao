@@ -217,23 +217,21 @@ async function noticeContext(
   executor: DbExecutor,
   appointment: AppointmentRow,
 ): Promise<AppointmentNoticeContext> {
-  const [[client], [professional], [service]] = await Promise.all([
-    executor
+  const [client] = await executor
       .select({ name: clientsTable.name })
       .from(clientsTable)
       .where(eq(clientsTable.id, appointment.clientId))
-      .limit(1),
-    executor
+      .limit(1);
+  const [professional] = await executor
       .select({ name: professionalsTable.name })
       .from(professionalsTable)
       .where(eq(professionalsTable.id, appointment.professionalId))
-      .limit(1),
-    executor
+      .limit(1);
+  const [service] = await executor
       .select({ name: servicesTable.name })
       .from(servicesTable)
       .where(eq(servicesTable.id, appointment.serviceId))
-      .limit(1),
-  ]);
+      .limit(1);
   return {
     clientName: client?.name ?? 'Cliente',
     professionalName: professional?.name ?? 'Profissional',
@@ -1476,8 +1474,7 @@ async function ensureCompletionFinancials(
     }
   }
 
-  const [[link], [service], [professional]] = await Promise.all([
-    tx
+  const [link] = await tx
       .select()
       .from(professionalServicesTable)
       .where(
@@ -1486,18 +1483,17 @@ async function ensureCompletionFinancials(
           eq(professionalServicesTable.serviceId, appointment.serviceId),
         ),
       )
-      .limit(1),
-    tx
+      .limit(1);
+  const [service] = await tx
       .select()
       .from(servicesTable)
       .where(eq(servicesTable.id, appointment.serviceId))
-      .limit(1),
-    tx
+      .limit(1);
+  const [professional] = await tx
       .select()
       .from(professionalsTable)
       .where(eq(professionalsTable.id, appointment.professionalId))
-      .limit(1),
-  ]);
+      .limit(1);
   const rule = resolveCommissionRule(
     { link, service, professional },
     baseCents,

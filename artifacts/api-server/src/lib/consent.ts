@@ -153,14 +153,12 @@ export async function getConsentState(
   executor: DbExecutor,
   clientId: number,
 ): Promise<ConsentState> {
-  const [latest, terms] = await Promise.all([
-    latestConsentRows(executor, clientId),
-    executor
-      .select()
-      .from(termTextsTable)
-      .where(eq(termTextsTable.isActive, true))
-      .orderBy(desc(termTextsTable.version)),
-  ]);
+  const latest = await latestConsentRows(executor, clientId);
+  const terms = await executor
+    .select()
+    .from(termTextsTable)
+    .where(eq(termTextsTable.isActive, true))
+    .orderBy(desc(termTextsTable.version));
   const activeVersion = new Map<ConsentKind, number>();
   for (const term of terms) {
     if (!activeVersion.has(term.kind)) activeVersion.set(term.kind, term.version);
@@ -356,14 +354,12 @@ export async function recordConsentChoices(
     .map((kind) => ({ kind, ...normalizeChoice(input.choices[kind]!) }));
   if (entries.length === 0) return [];
 
-  const [latest, terms] = await Promise.all([
-    latestConsentRows(executor, input.clientId),
-    executor
-      .select()
-      .from(termTextsTable)
-      .where(eq(termTextsTable.isActive, true))
-      .orderBy(desc(termTextsTable.version)),
-  ]);
+  const latest = await latestConsentRows(executor, input.clientId);
+  const terms = await executor
+    .select()
+    .from(termTextsTable)
+    .where(eq(termTextsTable.isActive, true))
+    .orderBy(desc(termTextsTable.version));
   const activeVersion = new Map<ConsentKind, number>();
   for (const term of terms) {
     if (!activeVersion.has(term.kind)) activeVersion.set(term.kind, term.version);

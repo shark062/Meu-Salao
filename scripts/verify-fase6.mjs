@@ -419,7 +419,9 @@ try {
     d.despesasMesCents === 39700 && d.lucroMesCents === 45304,
     `${d.faturamentoHojeCents}/${d.faturamentoMesCents}/${d.despesasMesCents}/${d.lucroMesCents}`);
   check('dashboard contasPendentes posição + vencidas=1', d.contasPendentes.receberCents === 45005 &&
-    d.contasPendentes.pagarCents === 16000 && d.contasPendentes.vencidas === 1,
+    d.contasPendentes.pagarCents === 16000 && d.contasPendentes.totalCents === 61005 &&
+    Number.isInteger(d.contasPendentes.count) && d.contasPendentes.count > 0 &&
+    d.contasPendentes.vencidas === 1,
     JSON.stringify(d.contasPendentes));
   check('dashboard próximos/serviços/profissionais/aniversariantes',
     Array.isArray(d.proximosAtendimentos) && d.proximosAtendimentos.length === 1 && d.proximosAtendimentos[0].id === apptFuture.data.id &&

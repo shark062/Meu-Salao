@@ -199,26 +199,23 @@ export async function loadReviewContext(
   const clientIds = [...new Set(reviews.map((r) => r.clientId))];
   const serviceIds = [...new Set(reviews.map((r) => r.serviceId))];
   const professionalIds = [...new Set(reviews.map((r) => r.professionalId))];
-  const [clients, services, professionals, photoConsent, commentConsent] =
-    await Promise.all([
-    clientIds.length
-      ? executor.select().from(clientsTable).where(inArray(clientsTable.id, clientIds))
-      : Promise.resolve([]),
-    serviceIds.length
-      ? executor
-          .select({ id: servicesTable.id, name: servicesTable.name })
-          .from(servicesTable)
-          .where(inArray(servicesTable.id, serviceIds))
-      : Promise.resolve([]),
-    professionalIds.length
-      ? executor
-          .select({ id: professionalsTable.id, name: professionalsTable.name })
-          .from(professionalsTable)
-          .where(inArray(professionalsTable.id, professionalIds))
-      : Promise.resolve([]),
-      consentMap('divulgacao_foto', clientIds, executor),
-      commentConsentMap(clientIds, executor),
-    ]);
+  const clients = clientIds.length
+    ? await executor.select().from(clientsTable).where(inArray(clientsTable.id, clientIds))
+    : [];
+  const services = serviceIds.length
+    ? await executor
+        .select({ id: servicesTable.id, name: servicesTable.name })
+        .from(servicesTable)
+        .where(inArray(servicesTable.id, serviceIds))
+    : [];
+  const professionals = professionalIds.length
+    ? await executor
+        .select({ id: professionalsTable.id, name: professionalsTable.name })
+        .from(professionalsTable)
+        .where(inArray(professionalsTable.id, professionalIds))
+    : [];
+  const photoConsent = await consentMap('divulgacao_foto', clientIds, executor);
+  const commentConsent = await commentConsentMap(clientIds, executor);
   const userIds = clients
     .map((c) => c.userId)
     .filter((id): id is number => id != null);

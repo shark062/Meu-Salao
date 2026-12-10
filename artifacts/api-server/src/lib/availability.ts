@@ -55,6 +55,12 @@ export const unprocessable = (message: string) => new ApiError(422, message);
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /** `db` ou a transação corrente — mesma interface de consulta. */
+/**
+ * Executor pode ser o pool (`db`) ou uma transação (`tx`). Transação usa um
+ * único client do pg: nunca disparar consultas concorrentes (Promise.all)
+ * sobre o mesmo executor, pois isso gera DeprecationWarning e pode virar
+ * erro em versões futuras do driver. Consultas em executor são sequenciais.
+ */
 export type DbExecutor = typeof db | Tx;
 
 export type ServiceRow = typeof servicesTable.$inferSelect;
@@ -369,8 +375,7 @@ export async function loadBusyIntervals(
   // Janela alargada p/ trás: um agendamento pode começar antes e ocupar
   // até dentro da faixa (duração+buffer). Filtro exato é feito em memória.
   const widenedStart = new Date(rangeStart.getTime() - 48 * 60 * 60 * 1000);
-  const [appointmentRows, blockRows] = await Promise.all([
-    executor
+  const appointmentRows = await executor
       .select()
       .from(appointmentsTable)
       .where(
@@ -380,8 +385,8 @@ export async function loadBusyIntervals(
           lt(appointmentsTable.startsAt, rangeEnd),
           gt(appointmentsTable.endsAt, widenedStart),
         ),
-      ),
-    executor
+      );
+  const blockRows = await executor
       .select()
       .from(scheduleBlocksTable)
       .where(
@@ -393,8 +398,7 @@ export async function loadBusyIntervals(
           lt(scheduleBlocksTable.startsAt, rangeEnd),
           gt(scheduleBlocksTable.endsAt, rangeStart),
         ),
-      ),
-  ]);
+      );
 
   const busy: BusyInterval[] = [];
   for (const row of appointmentRows) {
@@ -511,11 +515,9 @@ async function loadAvailabilityContext(
   serviceId: number,
   professionalId: number,
 ) {
-  const [policy, effective, weekly] = await Promise.all([
-    getBookingPolicy(executor),
-    loadEffectiveService(executor, serviceId, professionalId),
-    loadWeeklySchedule(executor, professionalId),
-  ]);
+  const policy = await getBookingPolicy(executor);
+  const effective = await loadEffectiveService(executor, serviceId, professionalId);
+  const weekly = await loadWeeklySchedule(executor, professionalId);
   assertCatalogBookable(effective);
   return { policy, effective, weekly };
 }

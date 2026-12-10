@@ -205,6 +205,15 @@ export function GoldBars({ title, items }: { title: string; items: { label: stri
 
 /* ---------------- Dashboard admin ---------------- */
 type NumOrList = number | AnyRecord[] | undefined;
+interface PendingAccounts {
+  count?: number;
+  totalCents?: number;
+  receberCents?: number;
+  pagarCents?: number;
+  vencidas?: number;
+  vencidasReceberCents?: number;
+  vencidasPagarCents?: number;
+}
 interface Dashboard {
   // Campos atuais (fases 1–5)
   revenueTodayCents?: number; revenueMonthCents?: number; expensesMonthCents?: number;
@@ -218,10 +227,34 @@ interface Dashboard {
   clientesNovasMes?: number; clientesRecorrentesMes?: number;
   proximosAtendimentos?: NumOrList; servicosMaisRealizados?: AnyRecord[];
   profissionaisDestaque?: AnyRecord[]; aniversariantes?: NumOrList;
-  contasPendentes?: NumOrList; mensagensComFalha?: number;
+  contasPendentes?: PendingAccounts | NumOrList; mensagensComFalha?: number;
 }
 const count = (v: NumOrList): number => (Array.isArray(v) ? v.length : (v ?? 0));
 const list = (v: NumOrList): AnyRecord[] => (Array.isArray(v) ? v : []);
+const finite = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+/**
+ * O dashboard atual devolve um resumo agregado; versões antigas podiam
+ * devolver só a contagem ou uma lista. Normalizar aqui impede que um objeto
+ * chegue à renderização como "[object Object]".
+ */
+const pendingSummary = (v: Dashboard['contasPendentes']) => {
+  if (Array.isArray(v)) {
+    const totalCents = v.reduce((sum, item) => sum + finite(item['amountCents'] ?? item['totalCents']), 0);
+    return { count: v.length, totalCents, receberCents: 0, pagarCents: 0, vencidas: 0 };
+  }
+  if (typeof v === 'number') {
+    return { count: finite(v), totalCents: 0, receberCents: 0, pagarCents: 0, vencidas: 0 };
+  }
+  const receberCents = finite(v?.receberCents);
+  const pagarCents = finite(v?.pagarCents);
+  return {
+    count: finite(v?.count),
+    totalCents: typeof v?.totalCents === 'number' ? finite(v.totalCents) : receberCents + pagarCents,
+    receberCents,
+    pagarCents,
+    vencidas: finite(v?.vencidas),
+  };
+};
 /** Valor em centavos de um item de ranking (count ou receita), sem inventar. */
 const rankValue = (r: AnyRecord): number =>
   Number(r['count'] ?? r['total'] ?? r['appointments'] ?? r['atendimentos'] ?? 0) || 0;
@@ -256,7 +289,7 @@ export function AdminDashboard({ navigate }: { navigate: Navigate }) {
   const aniversariantes = list(d.aniversariantes ?? d.birthdaysToday);
   const mensagensComFalha = d.mensagensComFalha ?? d.failedMessages ?? 0;
   const topServicos = d.servicosMaisRealizados ?? d.topServices ?? [];
-  const contasPendentes = list(d.contasPendentes);
+  const contasPendentes = pendingSummary(d.contasPendentes);
 
   const cards = [
     { label: 'Faturamento de hoje', value: money(faturamentoHoje), icon: DollarSign },
@@ -268,7 +301,12 @@ export function AdminDashboard({ navigate }: { navigate: Navigate }) {
     { label: 'Cancelamentos no mês', value: String(cancelamentosMes), icon: CalendarX },
     { label: 'Clientes novas no mês', value: String(clientesNovasMes), icon: UserPlus },
     { label: 'Clientes recorrentes no mês', value: String(d.clientesRecorrentesMes ?? 0), icon: Repeat },
-    { label: 'Contas pendentes', value: String(count(d.contasPendentes)), icon: Receipt },
+    {
+      label: 'Contas pendentes',
+      value: money(contasPendentes.totalCents),
+      detail: `${contasPendentes.count} conta${contasPendentes.count === 1 ? '' : 's'} em aberto`,
+      icon: Receipt,
+    },
     { label: 'Total de clientes', value: String(d.totalClients ?? 0), icon: Users },
     { label: 'Produtos com estoque baixo', value: String(count(d.lowStockProducts)), icon: Package },
     { label: 'Aniversariantes', value: String(count(d.aniversariantes ?? d.birthdaysToday)), icon: Cake },
@@ -304,6 +342,7 @@ export function AdminDashboard({ navigate }: { navigate: Navigate }) {
             <c.icon className="text-gold mb-2" size={22} aria-hidden />
             <p className="text-xl sm:text-2xl font-bold break-words">{c.value}</p>
             <p className="text-muted text-sm mt-0.5">{c.label}</p>
+            {'detail' in c && c.detail && <p className="text-muted text-xs mt-1">{c.detail}</p>}
           </GlassCard>
         ))}
       </section>
@@ -352,23 +391,20 @@ export function AdminDashboard({ navigate }: { navigate: Navigate }) {
         </section>
         <section aria-label="Contas pendentes">
           <SectionHead title="Contas pendentes" icon={<Receipt className="text-gold" aria-hidden />} onAll={() => navigate('fluxo-caixa')} />
-          {contasPendentes.length
-            ? <div className="flex flex-col gap-3">{contasPendentes.slice(0, 5).map((c, i) => {
-                const cents = rankMoney(c) ?? (typeof c['amountCents'] === 'number' ? c['amountCents'] : null);
-                const due = str(c, 'dueDate', 'vencimento');
-                return (
-                  <GlassCard key={String(c['id'] ?? i)} className="!p-4">
-                    <p className="font-semibold">{str(c, 'description', 'category', 'title') || 'Conta pendente'}</p>
-                    <p className="text-muted text-sm">
-                      {[cents !== null ? money(cents) : '', due ? `vence ${dateOnly(due)}` : '',
-                        c['overdue'] === true ? 'vencida' : ''].filter(Boolean).join(' • ')}
-                    </p>
-                  </GlassCard>
-                );
-              })}</div>
-            : count(d.contasPendentes) > 0
-              ? <GlassCard className="!p-4"><p className="font-semibold">{count(d.contasPendentes)} conta{count(d.contasPendentes) === 1 ? '' : 's'} em aberto</p><p className="text-muted text-sm">Veja os detalhes e baixe no fluxo de caixa.</p></GlassCard>
-              : <EmptyState title="Nada pendente" text="Nenhuma conta a pagar ou receber em aberto no momento." />}
+          {contasPendentes.count > 0 || contasPendentes.totalCents > 0
+            ? <GlassCard className="!p-4">
+                <p className="font-semibold">
+                  {money(contasPendentes.totalCents)} em {contasPendentes.count} conta{contasPendentes.count === 1 ? '' : 's'} em aberto
+                </p>
+                <p className="text-muted text-sm mt-1">
+                  A receber: {money(contasPendentes.receberCents)} • A pagar: {money(contasPendentes.pagarCents)}
+                  {contasPendentes.vencidas > 0
+                    ? ` • ${contasPendentes.vencidas} vencida${contasPendentes.vencidas === 1 ? '' : 's'}`
+                    : ''}
+                </p>
+                <p className="text-muted text-sm">Veja os detalhes e baixe no fluxo de caixa.</p>
+              </GlassCard>
+            : <EmptyState title="Nada pendente" text="Nenhuma conta a pagar ou receber em aberto no momento." />}
         </section>
         <section aria-label="Aniversariantes">
           <h3 className="text-lg font-bold mb-3 flex gap-2 items-center"><Cake className="text-gold" aria-hidden /> Aniversariantes</h3>

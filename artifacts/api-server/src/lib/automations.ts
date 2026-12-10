@@ -680,15 +680,13 @@ export async function scheduleAppointmentReminders(
     await cancelAppointmentReminders(executor, appointment.id);
     return;
   }
-  const [{ settings, salonName }, client] = await Promise.all([
-    getAutomationSettings(executor),
-    executor
-      .select()
-      .from(clientsTable)
-      .where(eq(clientsTable.id, appointment.clientId))
-      .limit(1)
-      .then((rows) => rows[0] ?? null),
-  ]);
+  const { settings, salonName } = await getAutomationSettings(executor);
+  const client = await executor
+    .select()
+    .from(clientsTable)
+    .where(eq(clientsTable.id, appointment.clientId))
+    .limit(1)
+    .then((rows) => rows[0] ?? null);
   if (!client) return;
   const prefs =
     client.userId != null

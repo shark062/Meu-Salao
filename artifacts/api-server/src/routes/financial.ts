@@ -816,18 +816,16 @@ financialRouter.post(
           'Sinal só pode ser registrado em agendamento ativo (antes da conclusão).',
         );
       }
-      const [[service], [client]] = await Promise.all([
-        tx
+      const [service] = await tx
           .select({ name: servicesTable.name })
           .from(servicesTable)
           .where(eq(servicesTable.id, appointment.serviceId))
-          .limit(1),
-        tx
+          .limit(1);
+      const [client] = await tx
           .select({ name: clientsTable.name })
           .from(clientsTable)
           .where(eq(clientsTable.id, appointment.clientId))
-          .limit(1),
-      ]);
+          .limit(1);
       const [row] = await tx
         .insert(financialTransactionsTable)
         .values({

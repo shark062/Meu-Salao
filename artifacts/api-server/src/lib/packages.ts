@@ -286,18 +286,16 @@ export async function purchasePackage(
   executor: DbExecutor,
   input: { clientId: number; packageId: number; createdBy: number },
 ): Promise<ClientPackageRow> {
-  const [[client], [template]] = await Promise.all([
-    executor
+  const [client] = await executor
       .select()
       .from(clientsTable)
       .where(eq(clientsTable.id, input.clientId))
-      .limit(1),
-    executor
+      .limit(1);
+  const [template] = await executor
       .select()
       .from(packageTemplatesTable)
       .where(eq(packageTemplatesTable.id, input.packageId))
-      .limit(1),
-  ]);
+      .limit(1);
   if (!client) throw notFound('Cliente não encontrada.');
   if (!client.isActive) throw unprocessable('Esta cliente está inativa no cadastro.');
   if (!template) throw notFound('Pacote não encontrado.');

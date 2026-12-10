@@ -253,11 +253,13 @@ adminRouter.get(
     // de lançamentos pendentes com vencimento anterior a hoje (SP).
     let receberCents = 0;
     let pagarCents = 0;
+    let pendingCount = 0;
     let vencidas = 0;
     let vencidasReceberCents = 0;
     let vencidasPagarCents = 0;
     for (const tx of transactions) {
       if (tx.status !== 'pendente') continue;
+      pendingCount += 1;
       const remaining = Math.max(0, tx.amountCents - tx.paidAmountCents);
       if (tx.kind === 'receita') receberCents += remaining;
       else pagarCents += remaining;
@@ -356,6 +358,8 @@ adminRouter.get(
       aniversariantesHoje: birthdaysToday,
       aniversariantesProximos7Dias,
       contasPendentes: {
+        count: pendingCount,
+        totalCents: receberCents + pagarCents,
         receberCents,
         pagarCents,
         vencidas,

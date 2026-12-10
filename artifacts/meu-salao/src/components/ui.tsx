@@ -98,6 +98,7 @@ export function useFetch<T>(fn: () => Promise<T>, deps: unknown[] = []): {
    selo de status, busca, abas, campos, calendário e grade de horários)
    ===================================================================== */
 import { useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Camera, ChevronLeft, ChevronRight, ImagePlus, Search, X } from 'lucide-react';
 import {
   MONTHS_LONG, WEEKDAYS_SHORT, addDaysISO, cropSquareImage, errMsg, monthRangeISO,
@@ -136,20 +137,27 @@ export function Modal({ title, onClose, children, wide = false }: {
       previouslyFocused?.focus?.();
     };
   }, [onClose]);
-  return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center" role="dialog" aria-modal="true" aria-label={title}>
+  // Portal no body: páginas usam anim-rise (transform retido), o que criaria
+  // um containing block/stacking context e deixaria um modal fixed preso
+  // atrás do cabeçalho sticky. Fora da árvore da página, o diálogo sempre
+  // fica acima do cabeçalho/menu, com margem da viewport e scroll interno.
+  return createPortal(
+    <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center sm:p-6" role="dialog" aria-modal="true" aria-label={title}>
       <div aria-hidden className="absolute inset-0 anim-fade-in"
         style={{ background: 'rgba(10,10,10,.6)', backdropFilter: 'blur(3px)' }} onClick={onClose} />
-      <div ref={boxRef} tabIndex={-1} className={`glass-strong anim-rise relative w-full ${wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'} max-h-[92dvh] overflow-y-auto !rounded-b-none sm:!rounded-b-[var(--radius)] p-5 sm:p-6`}>
-        <div className="flex items-start justify-between gap-3 mb-4">
+      <div ref={boxRef} tabIndex={-1} className={`glass-strong anim-rise relative flex w-full flex-col overflow-hidden ${wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'} max-h-[92dvh] sm:max-h-[calc(100dvh-3rem)] !rounded-b-none sm:!rounded-b-[var(--radius)]`}>
+        <div className="flex shrink-0 items-start justify-between gap-3 px-5 pt-5 sm:px-6 sm:pt-6 mb-4">
           <h3 className="text-xl font-bold">{title}</h3>
           <button type="button" aria-label="Fechar" className="btn-ghost !min-h-11 !min-w-11 !px-2.5 shrink-0" onClick={onClose}>
             <X size={20} aria-hidden />
           </button>
         </div>
-        {children}
+        <div className="min-h-0 overflow-y-auto px-5 pb-5 sm:px-6 sm:pb-6">
+          {children}
+        </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -182,7 +190,7 @@ export function useToast(): { toast: ReactNode; show: (text: string, kind?: 'suc
     timer.current = window.setTimeout(() => setState(null), 4500);
   }, []);
   const toast = state ? (
-    <div className="fixed left-1/2 -translate-x-1/2 bottom-5 z-[60] w-[calc(100%-2rem)] max-w-md anim-rise" role="status">
+    <div className="fixed left-1/2 -translate-x-1/2 bottom-5 z-[90] w-[calc(100%-2rem)] max-w-md anim-rise" role="status">
       <div className="glass-strong px-5 py-4 flex items-start gap-3">
         {state.kind === 'success'
           ? <CheckCircle2 className="shrink-0 mt-0.5" size={20} style={{ color: 'var(--success)' }} aria-hidden />

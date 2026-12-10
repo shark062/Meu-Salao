@@ -9,7 +9,7 @@ services:
     runtime: node
     plan: free
     region: oregon
-    buildCommand: corepack enable && corepack prepare pnpm@10.26.1 --activate && pnpm install --frozen-lockfile && pnpm --filter @workspace/api-server run build
+    buildCommand: corepack pnpm@10.26.1 install --frozen-lockfile && corepack pnpm@10.26.1 --filter @workspace/api-server run build
     startCommand: node --enable-source-maps artifacts/api-server/dist/index.mjs
     healthCheckPath: /healthz
     envVars:
@@ -33,7 +33,7 @@ services:
   - type: web
     name: meu-salao
     runtime: static
-    buildCommand: corepack enable && corepack prepare pnpm@10.26.1 --activate && pnpm install --frozen-lockfile && pnpm --filter @workspace/meu-salao run build
+    buildCommand: corepack pnpm@10.26.1 install --frozen-lockfile && corepack pnpm@10.26.1 --filter @workspace/meu-salao run build
     staticPublishPath: ./artifacts/meu-salao/dist
     envVars:
       - key: VITE_API_BASE_URL
