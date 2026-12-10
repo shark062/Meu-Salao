@@ -9,13 +9,21 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="Erides Souza Estúdio" />
+    <!-- Abre DNS+TLS com a API enquanto o JS baixa (a 1ª chamada não espera o handshake). -->
+    <link rel="preconnect" href="https://meu-salao-api.onrender.com" crossorigin />
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/png" href="/favicon.png" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <title>Erides Souza Estúdio</title>
   </head>
   <body>
-    <div id="root"></div>
+    <!-- Shell inline: primeira pintura imediata (sem tela branca) até o React montar. -->
+    <div id="root">
+      <div style="min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;background:#111111;color:#d8b66b;font-family:Georgia,'Times New Roman',serif">
+        <img src="/logo-small.webp" alt="" width="120" height="120" />
+        <p style="margin:0;letter-spacing:.14em;font-size:15px">ERIDES SOUZA ESTÚDIO</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

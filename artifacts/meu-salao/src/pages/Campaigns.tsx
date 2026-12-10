@@ -4,7 +4,7 @@ import {
 } from 'lucide-react';
 import {
   createPromotion, createRaffle, deletePromotion, deleteRaffle, drawRaffle, enterRaffle,
-  fetchMyRaffleEntries, fetchPromotions, fetchRaffleEntries, fetchRaffles, fetchServices,
+  fetchMyRaffleEntries, fetchPromotions, fetchRaffleEntries, fetchRaffleWinners, fetchRaffles, fetchServices,
   leaveRaffle, updatePromotion, updateRaffle,
   type DiscountKind, type Id, type Promotion, type PromotionAnnouncement,
   type PromotionInput, type Raffle, type RaffleInput,
@@ -371,14 +371,32 @@ function AnnouncementSummary({ title, data, onClose }: {
 /* ============================ Sorteios ============================ */
 
 const RAFFLE_STATUS_LABEL: Record<string, string> = {
-  open: 'Aberto', active: 'Aberto', scheduled: 'Agendado', closed: 'Encerrado',
-  drawn: 'Sorteado', finished: 'Sorteado', cancelled: 'Cancelado', canceled: 'Cancelado',
-  aberto: 'Aberto', encerrado: 'Encerrado', sorteado: 'Sorteado', cancelado: 'Cancelado',
+  rascunho: 'Rascunho', ativa: 'Inscrições abertas', encerrada: 'Inscrições encerradas',
+  sorteada: 'Sorteado', cancelada: 'Cancelado',
+  open: 'Inscrições abertas', active: 'Inscrições abertas', closed: 'Inscrições encerradas',
+  drawn: 'Sorteado', cancelled: 'Cancelado',
 };
 
+export const RAFFLE_NO_REPEAT_TEXT =
+  'Quem já ganhou um sorteio anterior fica fora dos próximos enquanto houver ' +
+  'participantes inscritas que nunca ganharam. Se todas as participantes já ' +
+  'tiverem ganhado alguma vez, o ciclo reinicia e todas voltam a concorrer.';
+
+export function RaffleNoRepeatNotice() {
+  return (
+    <div className="glass !rounded-2xl p-4 flex gap-3" role="note">
+      <Trophy className="text-gold shrink-0 mt-0.5" size={20} aria-hidden />
+      <p className="text-sm text-muted">
+        <strong>Regra de não-repetição:</strong> {RAFFLE_NO_REPEAT_TEXT}{' '}
+        O sorteio é aleatório e auditável (seed e hash do snapshot de elegíveis ficam registrados).
+      </p>
+    </div>
+  );
+}
+
 function raffleStatus(r: Raffle): string {
-  if (r.winnerName || r.drawnAt) return 'Sorteado';
-  return RAFFLE_STATUS_LABEL[r.status.toLowerCase()] ?? (r.isActive ? 'Aberto' : 'Inativo');
+  if (r.winnerName || r.drawnAt || r.status === 'sorteada') return 'Sorteado';
+  return RAFFLE_STATUS_LABEL[r.status.toLowerCase()] ?? 'Sorteio';
 }
 
 function AuditSummary({ r }: { r: Raffle }) {
@@ -390,7 +408,14 @@ function AuditSummary({ r }: { r: Raffle }) {
         {r.seed && <div><dt className="text-muted inline">Seed: </dt><dd className="inline font-mono text-xs">{r.seed}</dd></div>}
         {r.hash && <div><dt className="text-muted inline">Hash do snapshot: </dt><dd className="inline font-mono text-xs">{r.hash}</dd></div>}
         {r.snapshotSummary && <div><dt className="text-muted inline">Snapshot: </dt><dd className="inline">{r.snapshotSummary}</dd></div>}
-        {r.drawnAt && <div><dt className="text-muted inline">Sorteado em: </dt><dd className="inline">{dateTime(r.drawnAt)}</dd></div>}
+        {r.drawnAt && <div><dt className="text-muted inline">Sorteado em: </dt><dd className="inline">{dateTime(r.drawnAt)}{r.drawMode ? ` (${r.drawMode === 'automatico' ? 'automático' : 'manual'})` : ''}</dd></div>}
+        {r.eligibleCount !== null && (
+          <div><dt className="text-muted inline">Elegíveis: </dt><dd className="inline">
+            {r.eligibleCount}
+            {r.excludedPreviousWinners ? ` • ${r.excludedPreviousWinners} ganhadora(s) anterior(es) fora pela não-repetição` : ''}
+            {r.cycleReset ? ' • ciclo reiniciado (todas já tinham ganhado)' : ''}
+          </dd></div>
+        )}
       </dl>
     </div>
   );
@@ -399,38 +424,40 @@ function AuditSummary({ r }: { r: Raffle }) {
 interface RaffleForm {
   title: string; description: string; prize: string; imageUrl: string;
   startsAt: string; endsAt: string; drawAt: string; isActive: boolean;
-  maxEntriesPerClient: string; rules: string;
+  autoDraw: boolean; rules: string;
 }
 
 function raffleToForm(r: Raffle | null): RaffleForm {
   if (!r) {
     return {
       title: '', description: '', prize: '', imageUrl: '', startsAt: '', endsAt: '',
-      drawAt: '', isActive: true, maxEntriesPerClient: '1', rules: '',
+      drawAt: '', isActive: true, autoDraw: true, rules: '',
     };
   }
   return {
     title: r.title, description: r.description, prize: r.prize, imageUrl: r.imageUrl,
     startsAt: isoToLocalInput(r.startsAt), endsAt: isoToLocalInput(r.endsAt),
     drawAt: isoToLocalInput(r.drawAt), isActive: r.isActive,
-    maxEntriesPerClient: r.maxEntriesPerClient === null ? '' : String(r.maxEntriesPerClient),
-    rules: r.rules,
+    autoDraw: r.autoDraw, rules: r.rules,
   };
 }
 
-function raffleFormToInput(f: RaffleForm): RaffleInput | string {
+function raffleFormToInput(f: RaffleForm, currentStatus?: string): RaffleInput | string {
   if (!f.title.trim()) return 'Informe o título do sorteio.';
   if (!f.prize.trim()) return 'Informe o prêmio.';
   if (f.startsAt && f.endsAt && f.endsAt < f.startsAt) return 'O encerramento das inscrições não pode ser antes do início.';
   if (f.endsAt && f.drawAt && f.drawAt < f.endsAt) return 'O sorteio não pode ser antes do encerramento das inscrições.';
+  if (f.autoDraw && !f.drawAt) return 'Informe a data/hora do sorteio automático ou desligue o automático.';
   return {
     title: f.title.trim(), description: f.description.trim(), prize: f.prize.trim(),
     imageUrl: f.imageUrl.trim(),
     startsAt: f.startsAt ? localInputToISO(f.startsAt) : null,
     endsAt: f.endsAt ? localInputToISO(f.endsAt) : null,
     drawAt: f.drawAt ? localInputToISO(f.drawAt) : null,
-    isActive: f.isActive,
-    maxEntriesPerClient: f.maxEntriesPerClient.trim() === '' ? null : Math.max(1, Number(f.maxEntriesPerClient) || 1),
+    // Toggle ligado = inscrições abertas; desligado = rascunho (novo) ou
+    // inscrições encerradas (existente, aguardando apuração).
+    status: f.isActive ? 'ativa' : currentStatus === 'rascunho' || !currentStatus ? 'rascunho' : 'encerrada',
+    autoDraw: f.autoDraw,
     rules: f.rules.trim(),
   };
 }
@@ -450,6 +477,11 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const { toast, show } = useToast();
+
+  const winners = useFetch(async () => {
+    if (!isAdmin) return null;
+    return fetchRaffleWinners().catch(() => null);
+  }, [isAdmin]);
 
   const enteredIds = new Set((myEntries.data ?? []).map((e) => String(e.raffleId)));
 
@@ -474,10 +506,10 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
   async function toggleActive(r: Raffle) {
     setBusy(`toggle-${String(r.id)}`); setError('');
     try {
-      const input = raffleFormToInput({ ...raffleToForm(r), isActive: !r.isActive });
+      const input = raffleFormToInput({ ...raffleToForm(r), isActive: !r.isActive }, r.status);
       if (typeof input === 'string') throw new Error(input);
       await updateRaffle(r.id, input);
-      show(r.isActive ? 'Sorteio desativado.' : 'Sorteio ativado.');
+      show(r.isActive ? 'Inscrições encerradas.' : 'Inscrições abertas.');
       list.reload();
     } catch (e) { setError(errMsg(e)); } finally { setBusy(''); }
   }
@@ -487,7 +519,7 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
     setBusy('delete'); setError('');
     try {
       await deleteRaffle(deleting.id);
-      show('Sorteio excluído.');
+      show('Sorteio cancelado.');
       setDeleting(null);
       list.reload();
     } catch (e) { setError(errMsg(e)); } finally { setBusy(''); }
@@ -511,6 +543,7 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
       setDrawResult({ ...drawing, ...result, title: result.title || drawing.title });
       setDrawing(null);
       list.reload();
+      winners.reload();
     } catch (e) { setError(errMsg(e)); } finally { setBusy(''); }
   }
 
@@ -519,6 +552,7 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
       {toast}
       <PageTitle title="Sorteios"
         subtitle={isAdmin ? 'Crie sorteios, veja participantes e realize a apuração.' : 'Participe e concorra a momentos de beleza.'} />
+      <div className="mb-4"><RaffleNoRepeatNotice /></div>
       <div className="mb-5"><RaffleLegalNotice /></div>
       {error && !editing && <div className="mb-4"><Notice kind="error">{error}</Notice></div>}
       {!isAdmin && myEntries.error && (
@@ -538,7 +572,9 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
             {list.data.map((r) => {
               const status = raffleStatus(r);
               const entered = enteredIds.has(String(r.id));
-              const finished = status === 'Sorteado' || status === 'Encerrado' || status === 'Cancelado';
+              const finished = r.status === 'sorteada' || r.status === 'cancelada' || r.status === 'encerrada';
+              const canDraw = r.status === 'ativa' || r.status === 'encerrada';
+              const canEdit = r.status !== 'sorteada' && r.status !== 'cancelada';
               return (
                 <GlassCard key={String(r.id)} className={`glass-hover ${isAdmin && !r.isActive ? 'opacity-70' : ''}`}>
                   {r.imageUrl && <img src={r.imageUrl} alt="" className="w-full h-36 object-cover rounded-2xl mb-4" loading="lazy" />}
@@ -553,13 +589,18 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
                       {periodLabel(r.startsAt, r.endsAt) && (
                         <p className="text-muted text-sm mt-2">Inscrições: {periodLabel(r.startsAt, r.endsAt)}</p>
                       )}
-                      {r.drawAt && <p className="text-muted text-sm mt-1">Sorteio em {dateTime(r.drawAt)}</p>}
+                      {r.drawAt && (
+                        <p className="text-muted text-sm mt-1">
+                          Sorteio em {dateTime(r.drawAt)}
+                          {canDraw && (r.autoDraw
+                            ? ' • automático nesta data/hora'
+                            : ' • apuração manual (automático desligado)')}
+                        </p>
+                      )}
                       {r.entriesCount !== null && (
                         <p className="text-muted text-sm mt-1">{r.entriesCount} participante(s)</p>
                       )}
-                      {r.maxEntriesPerClient !== null && (
-                        <p className="text-muted text-sm mt-1">Até {r.maxEntriesPerClient} inscrição(ões) por cliente.</p>
-                      )}
+                      <p className="text-muted text-sm mt-1">1 inscrição por cliente.</p>
                       {r.rules && <p className="text-muted text-sm mt-2 whitespace-pre-wrap">Regulamento: {r.rules}</p>}
                       {r.winnerName && (
                         <p className="font-bold mt-3 flex items-center gap-2">
@@ -591,24 +632,30 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
                   )}
                   {isAdmin && (
                     <div className="flex flex-wrap gap-2 mt-4">
-                      <button type="button" className="btn-ghost !min-h-11 text-sm" onClick={() => open(r)}>
-                        <Pencil size={15} aria-hidden /> Editar
-                      </button>
-                      <button type="button" className="btn-ghost !min-h-11 text-sm"
-                        disabled={busy === `toggle-${String(r.id)}`} onClick={() => void toggleActive(r)}>
-                        {r.isActive ? 'Desativar' : 'Ativar'}
-                      </button>
+                      {canEdit && (
+                        <button type="button" className="btn-ghost !min-h-11 text-sm" onClick={() => open(r)}>
+                          <Pencil size={15} aria-hidden /> Editar
+                        </button>
+                      )}
+                      {canEdit && (
+                        <button type="button" className="btn-ghost !min-h-11 text-sm"
+                          disabled={busy === `toggle-${String(r.id)}`} onClick={() => void toggleActive(r)}>
+                          {r.isActive ? 'Encerrar inscrições' : 'Abrir inscrições'}
+                        </button>
+                      )}
                       <button type="button" className="btn-ghost !min-h-11 text-sm" onClick={() => setEntriesOf(r)}>
                         <Users size={15} aria-hidden /> Participantes
                       </button>
-                      {!r.winnerName && !r.drawnAt && (
+                      {canDraw && (
                         <button type="button" className="btn-gold !min-h-11 text-sm" onClick={() => setDrawing(r)}>
-                          <Trophy size={15} aria-hidden /> Realizar sorteio
+                          <Trophy size={15} aria-hidden /> Sortear agora
                         </button>
                       )}
-                      <button type="button" className="btn-ghost !min-h-11 text-sm" onClick={() => setDeleting(r)}>
-                        <Trash2 size={15} aria-hidden /> Excluir
-                      </button>
+                      {canEdit && (
+                        <button type="button" className="btn-ghost !min-h-11 text-sm" onClick={() => setDeleting(r)}>
+                          <Trash2 size={15} aria-hidden /> Cancelar sorteio
+                        </button>
+                      )}
                     </div>
                   )}
                 </GlassCard>
@@ -621,6 +668,42 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
               ? 'Crie o primeiro sorteio com prêmio, período de inscrições e data da apuração.'
               : 'No momento não há sorteios abertos. Quando houver, você poderá participar por aqui.'} />
         )}
+
+      {isAdmin && winners.data && (
+        <GlassCard className="mt-6">
+          <h3 className="text-lg font-bold flex items-center gap-2">
+            <Trophy className="text-gold" size={20} aria-hidden /> Histórico de ganhadoras
+          </h3>
+          <p className="text-muted text-sm mt-1">{winners.data.noRepeatRule || RAFFLE_NO_REPEAT_TEXT}</p>
+          {winners.data.items.length === 0
+            ? <p className="text-muted text-sm mt-3">Nenhum sorteio apurado ainda.</p>
+            : (
+              <ul className="mt-3 flex flex-col">
+                {winners.data.items.map((w) => (
+                  <li key={String(w.raffleId)} className="flex flex-wrap items-center justify-between gap-2 py-3 border-b last:border-b-0"
+                    style={{ borderColor: 'var(--glass-border)' }}>
+                    <div className="min-w-0">
+                      <p className="font-semibold">
+                        <span className="text-gold">{w.winnerClientName || 'Ganhadora'}</span>
+                        <span className="text-muted font-normal"> • {w.name}{w.prize ? ` — ${w.prize}` : ''}</span>
+                      </p>
+                      <p className="text-muted text-sm">
+                        {[
+                          w.drawnAt ? dateTime(w.drawnAt) : '',
+                          w.drawMode === 'automatico' ? 'automático' : w.drawMode === 'manual' ? 'manual' : '',
+                          w.eligibleCount !== null ? `${w.eligibleCount} elegível(is)` : '',
+                          w.excludedPreviousWinners
+                            ? `${w.excludedPreviousWinners} ganhadora(s) anterior(es) fora` : '',
+                          w.cycleReset ? 'ciclo reiniciado' : '',
+                        ].filter(Boolean).join(' • ')}
+                      </p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+        </GlassCard>
+      )}
 
       {editing && (
         <Modal wide title={editing === 'new' ? 'Novo sorteio' : 'Editar sorteio'} onClose={() => setEditing(null)}>
@@ -643,17 +726,22 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
                 onChange={(v) => setForm({ ...form, startsAt: v })} />
               <TextField label="Fim das inscrições" type="datetime-local" value={form.endsAt}
                 onChange={(v) => setForm({ ...form, endsAt: v })} />
-              <TextField label="Data do sorteio" type="datetime-local" value={form.drawAt}
+              <TextField label="Data/hora do sorteio" type="datetime-local" value={form.drawAt}
                 onChange={(v) => setForm({ ...form, drawAt: v })} />
-              <TextField label="Inscrições por cliente" type="number" inputMode="numeric"
-                value={form.maxEntriesPerClient}
-                onChange={(v) => setForm({ ...form, maxEntriesPerClient: v })} />
             </div>
             <TextField label="Regulamento (opcional)" value={form.rules} rows={4}
               onChange={(v) => setForm({ ...form, rules: v })}
               placeholder="Regras de participação, apuração e entrega do prêmio." />
-            <Toggle label="Sorteio ativo" checked={form.isActive}
+            <Toggle label="Inscrições abertas" checked={form.isActive}
               onChange={(v) => setForm({ ...form, isActive: v })} />
+            <Toggle label="Sorteio automático na data/hora acima" checked={form.autoDraw}
+              onChange={(v) => setForm({ ...form, autoDraw: v })} />
+            <p className="text-muted text-sm -mt-2">
+              Ligado: o sistema apura sozinho no horário marcado (você também pode sortear
+              manualmente antes). Desligado: só apura quando você tocar em Sortear agora.
+              Sem data/hora, não há apuração automática.
+            </p>
+            <RaffleNoRepeatNotice />
             <RaffleLegalNotice />
             <div className="flex flex-col-reverse sm:flex-row gap-3">
               <button type="button" className="btn-ghost flex-1" onClick={() => setEditing(null)}>Cancelar</button>
@@ -669,7 +757,7 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
 
       {drawing && (
         <ConfirmDialog title="Realizar o sorteio agora?" busy={busy === 'draw'}
-          text={`A apuração de “${drawing.title}” será feita pelo servidor entre as participantes inscritas e o resultado fica registrado com seed/hash para auditoria. Esta ação não deve ser repetida.`}
+          text={`A apuração de “${drawing.title}” será feita agora pelo servidor entre as participantes elegíveis. ${RAFFLE_NO_REPEAT_TEXT} O resultado fica registrado com seed/hash para auditoria e não pode ser refeito.`}
           confirmLabel="Sortear agora" onClose={() => setDrawing(null)} onConfirm={() => void doDraw()} />
       )}
       {drawResult && (
@@ -687,9 +775,9 @@ export function RafflesPage({ isAdmin }: { isAdmin: boolean }) {
         </Modal>
       )}
       {deleting && (
-        <ConfirmDialog title="Excluir sorteio?" danger busy={busy === 'delete'}
-          text={`“${deleting.title}” e suas inscrições serão excluídos.`}
-          confirmLabel="Excluir" onClose={() => setDeleting(null)} onConfirm={() => void remove()} />
+        <ConfirmDialog title="Cancelar sorteio?" danger busy={busy === 'delete'}
+          text={`“${deleting.title}” será cancelado e não poderá ser sorteado. O histórico e as inscrições ficam preservados.`}
+          confirmLabel="Cancelar sorteio" onClose={() => setDeleting(null)} onConfirm={() => void remove()} />
       )}
     </div>
   );
@@ -703,11 +791,21 @@ function EntriesModal({ raffle, onClose }: { raffle: Raffle; onClose: () => void
         : entries.error ? <ErrorBox message={entries.error} onRetry={entries.reload} />
         : entries.data && entries.data.length ? (
           <>
-            <p className="text-muted text-sm mb-3">{entries.data.length} inscrição(ões)</p>
+            <p className="text-muted text-sm mb-1">{entries.data.length} inscrição(ões)</p>
+            <p className="text-muted text-sm mb-3">{RAFFLE_NO_REPEAT_TEXT}</p>
             <ul className="flex flex-col gap-2">
               {entries.data.map((e, i) => (
                 <li key={String(e.id || i)} className="glass !rounded-2xl px-4 py-3 flex flex-wrap justify-between gap-2">
-                  <span className="font-medium">{e.clientName || `Cliente ${String(e.clientId ?? '')}`}</span>
+                  <span className="font-medium">
+                    {e.clientName || `Cliente ${String(e.clientId ?? '')}`}
+                    {e.isWinner && <span className="text-gold text-xs font-bold uppercase tracking-wide ml-2">Ganhadora</span>}
+                    {!e.isWinner && e.hasWonBefore && !e.eligible && (
+                      <span className="text-muted text-xs font-bold uppercase tracking-wide ml-2">Já ganhou — fora deste</span>
+                    )}
+                    {!e.isWinner && e.hasWonBefore && e.eligible && (
+                      <span className="text-muted text-xs font-bold uppercase tracking-wide ml-2">Já ganhou — ciclo reiniciado</span>
+                    )}
+                  </span>
                   <span className="text-muted text-sm">
                     {e.ticket && <>nº {e.ticket} • </>}
                     {e.createdAt && dateTime(e.createdAt)}

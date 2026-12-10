@@ -81,7 +81,7 @@ export type PromotionRedemptionStatus =
   | 'utilizada'
   | 'cancelada'
   | 'expirada';
-export type AppointmentSource = 'cliente' | 'admin';
+export type AppointmentSource = 'cliente' | 'admin' | 'profissional';
 /** Identidade autorizada na divulgação de uma avaliação (Fase 8 complementar). */
 export type ReviewPublishIdentity = 'name_photo' | 'anonymous';
 /** Moderação da galeria de trabalhos (Fase 8 complementar). */
@@ -142,6 +142,9 @@ export const usersTable = pgTable(
     birthDate: date('birth_date'),
     avatarUrl: text('avatar_url'),
     isActive: boolean('is_active').notNull().default(true),
+    // Senha temporária criada pelo admin (conta de profissional): o
+    // primeiro login só libera trocar a senha; depois vira false.
+    mustChangePassword: boolean('must_change_password').notNull().default(false),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
@@ -353,6 +356,7 @@ export const stockMovementsTable = pgTable(
   (t) => [
     index('stock_movements_product_id_idx').on(t.productId),
     index('stock_movements_created_by_idx').on(t.createdBy),
+    index('stock_movements_kind_created_idx').on(t.kind, t.createdAt),
   ],
 );
 
@@ -473,6 +477,8 @@ export const appointmentsTable = pgTable(
     index('appointments_status_starts_idx').on(t.status, t.startsAt),
     index('appointments_service_id_idx').on(t.serviceId),
     index('appointments_promotion_id_idx').on(t.promotionId),
+    index('appointments_starts_at_idx').on(t.startsAt),
+    index('appointments_status_completed_idx').on(t.status, t.completedAt),
   ],
 );
 
@@ -741,6 +747,7 @@ export const financialTransactionsTable = pgTable(
     index('financial_transactions_appointment_id_idx').on(t.appointmentId),
     index('financial_transactions_client_id_idx').on(t.clientId),
     index('financial_transactions_professional_id_idx').on(t.professionalId),
+    index('financial_transactions_created_at_idx').on(t.createdAt),
     check('financial_transactions_amount_positive', sql`${t.amountCents} > 0`),
   ],
 );
@@ -774,6 +781,8 @@ export const commissionsTable = pgTable(
     index('commissions_professional_status_idx').on(t.professionalId, t.status),
     index('commissions_appointment_id_idx').on(t.appointmentId),
     index('commissions_financial_transaction_id_idx').on(t.financialTransactionId),
+    index('commissions_created_at_idx').on(t.createdAt),
+    index('commissions_paid_at_idx').on(t.paidAt),
   ],
 );
 
@@ -958,6 +967,17 @@ export const rafflesTable = pgTable(
       .default([]),
     participantsHash: text('participants_hash'),
     drawnAt: timestamp('drawn_at', { withTimezone: true }),
+    // Sorteio automático na data/hora configurada (draw_at) pelo worker;
+    // admin pode desligar e disparar só manualmente.
+    autoDraw: boolean('auto_draw').notNull().default(true),
+    // Como o sorteio foi disparado: 'automatico' (worker) ou 'manual'.
+    drawMode: text('draw_mode').$type<'automatico' | 'manual'>(),
+    // Regra de não-repetição: elegíveis congeladas no snapshot, quantas
+    // ganhadoras anteriores foram excluídas e se o ciclo reiniciou
+    // (todas as inscritas já tinham ganhado).
+    eligibleCount: integer('eligible_count'),
+    excludedPreviousWinners: integer('excluded_previous_winners'),
+    cycleReset: boolean('cycle_reset').notNull().default(false),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

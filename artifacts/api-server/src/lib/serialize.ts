@@ -13,6 +13,7 @@ export interface PublicUser {
   whatsapp: string | null;
   birthDate: string | null;
   avatarUrl: string | null;
+  mustChangePassword: boolean;
   createdAt: Date;
 }
 
@@ -26,6 +27,7 @@ export function publicUser(user: UserRow): PublicUser {
     whatsapp: user.whatsapp,
     birthDate: toDateOnly(user.birthDate),
     avatarUrl: user.avatarUrl,
+    mustChangePassword: user.mustChangePassword,
     createdAt: user.createdAt,
   };
 }

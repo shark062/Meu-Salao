@@ -223,16 +223,19 @@ automationsRouter.post(
     const body = parseBody(runSchema, req);
     const now = body.now ? new Date(body.now) : new Date();
     const birthday = await runBirthdaySweep(now);
+    // Sorteios automáticos vencidos no relógio informado (idempotente).
+    const { runDueRaffleDraws } = await import('../lib/raffle-draw.js');
+    const raffles = await runDueRaffleDraws(now);
     const queue = await processMessageQueueOnce(now);
     const notificationRetention = await purgeOldReadNotifications(now);
     await logAudit({
       userId: me.id,
       action: 'automations.run',
       entity: 'message_queue',
-      metadata: { now: now.toISOString(), birthday, queue, notificationRetention },
+      metadata: { now: now.toISOString(), birthday, raffles, queue, notificationRetention },
       ip: clientIp(req),
     });
-    res.json({ now: now.toISOString(), birthday, queue, notificationRetention });
+    res.json({ now: now.toISOString(), birthday, raffles, queue, notificationRetention });
   }),
 );
 

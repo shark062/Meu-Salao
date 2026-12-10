@@ -44,8 +44,8 @@ function inWindow(startsAt: Date | null, endsAt: Date | null, now: Date): boolea
   return true;
 }
 
-/** Promoções ativas e vigentes agora. */
-export async function activePromotions() {
+/** Promoções ativas e vigentes agora (limit opcional p/ vitrines resumidas). */
+export async function activePromotions(limit?: number) {
   const now = new Date();
   const rows = await db
     .select()
@@ -54,6 +54,7 @@ export async function activePromotions() {
     .orderBy(asc(promotionsTable.startsAt), asc(promotionsTable.id));
   return rows
     .filter((row) => inWindow(row.startsAt, row.endsAt, now))
+    .slice(0, limit ?? rows.length)
     .map((row) => ({
       id: row.id,
       name: row.name,

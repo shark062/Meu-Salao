@@ -404,6 +404,10 @@ const feedQuery = z.object({
   serviceId: z.coerce.number().int().positive().optional(),
   professionalId: z.coerce.number().int().positive().optional(),
   sort: z.enum(['recent', 'likes']).default('recent'),
+  // Paginação: foto é base64 na resposta — página pequena, "ver mais" no front.
+  // Padrão mantém o teto histórico (200) p/ clientes antigos.
+  limit: z.coerce.number().int().min(1).max(200).default(200),
+  offset: z.coerce.number().int().min(0).max(10_000).default(0),
 });
 
 galleryRouter.get(
@@ -424,8 +428,9 @@ galleryRouter.get(
       .from(galleryPhotosTable)
       .where(and(...conditions))
       .orderBy(desc(galleryPhotosTable.createdAt), desc(galleryPhotosTable.id))
-      .limit(200);
-    const visible = await visiblePhotos(rows);
+      // Folga p/ fotos barradas pelo consentimento não encurtarem a página.
+      .limit(Math.min(query.offset + query.limit + 200, 1000));
+    const visible = (await visiblePhotos(rows)).slice(query.offset, query.offset + query.limit);
     const client = await ownClient(me.id);
     const items = await serializePhotos(visible, client?.id ?? null);
     if (query.sort === 'likes') {

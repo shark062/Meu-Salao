@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { Camera, Construction, Download, Mail, MapPin, MessageCircle, Phone, ShieldCheck, Trash2, Upload } from 'lucide-react';
+import { Camera, Download, Mail, MapPin, MessageCircle, Phone, ShieldCheck, Trash2, Upload } from 'lucide-react';
 import {
   api, deleteMyAccount, downloadAdminBackup, downloadMyDataExport, restoreAdminBackup,
   type SalonSettings, type User,
@@ -542,23 +542,6 @@ export function PersonalizationPage() {
           </GlassCard>
         )}
       </div>
-    </div>
-  );
-}
-
-/* ---------------- Módulo em implantação ---------------- */
-export function PlaceholderPage({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="anim-rise max-w-2xl">
-      <PageTitle title={title} />
-      <GlassCard className="text-center !p-10">
-        <Construction className="mx-auto mb-4 text-gold" size={44} aria-hidden />
-        <h3 className="text-xl font-bold">Módulo em implantação</h3>
-        <p className="text-muted mt-2 max-w-md mx-auto">{description}</p>
-        <p className="text-muted text-sm mt-4">
-          Estamos preparando esta parte com o mesmo capricho do restante do app. Assim que estiver pronta, ela aparecerá aqui — sem atalhos que não funcionam.
-        </p>
-      </GlassCard>
     </div>
   );
 }

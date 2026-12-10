@@ -1,5 +1,5 @@
 /**
- * Relatório por profissional (Fase 8) — somente admin:
+ * Relatório por profissional (Fase 8) — admin vê todas; profissional, só ela:
  * GET /api/admin/reports/professionals?period=hoje|ontem|7d|30d|mes|
  *     mes_anterior|ano|custom&from=AAAA-MM-DD&to=AAAA-MM-DD
  * GET /api/admin/reports/professionals/:id?period=...
@@ -9,10 +9,10 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { resolvePeriod } from '../lib/financial.js';
-import { asyncHandler, notFound } from '../lib/errors.js';
+import { asyncHandler, forbidden, notFound } from '../lib/errors.js';
 import { professionalReportDetail, professionalsReport } from '../lib/reports.js';
 import { parseIdParam, parseQuery } from '../lib/validation.js';
-import { requireAdmin } from '../middlewares/auth.js';
+import { authUser, requireAdmin, requireAdminOrProfessional } from '../middlewares/auth.js';
 
 export const reportsRouter = Router();
 
@@ -33,10 +33,15 @@ reportsRouter.get(
 
 reportsRouter.get(
   '/admin/reports/professionals/:id',
-  ...requireAdmin,
+  ...requireAdminOrProfessional,
   asyncHandler(async (req, res) => {
     const period = resolvePeriod(parseQuery(periodQuery, req));
-    const detail = await professionalReportDetail(period, parseIdParam(req));
+    const id = parseIdParam(req);
+    // Profissional só vê o relatório dela.
+    if (authUser(req).role === 'professional' && req.linkedProfessional?.id !== id) {
+      throw forbidden('Você só pode ver o seu próprio relatório.');
+    }
+    const detail = await professionalReportDetail(period, id);
     if (!detail) throw notFound('Profissional não encontrada.');
     res.json(detail);
   }),

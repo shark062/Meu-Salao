@@ -867,6 +867,42 @@ export function generateDrawSeed(): string {
   return randomBytes(32).toString('hex');
 }
 
+/** Regra de não-repetição, exibida na tela do sorteio e nos payloads. */
+export const RAFFLE_NO_REPEAT_RULE =
+  'Quem já ganhou um sorteio anterior fica fora dos próximos enquanto houver ' +
+  'participantes inscritas que nunca ganharam. Se todas as participantes já ' +
+  'tiverem ganhado alguma vez, o ciclo reinicia e todas voltam a concorrer.';
+
+export interface RaffleEligibility {
+  /** Participantes que concorrem de fato (snapshot congelado do sorteio). */
+  eligible: RaffleParticipantSnapshot[];
+  /** Inscritas excluídas por já terem ganhado antes (0 no reinício). */
+  excludedPreviousWinners: number;
+  /** true quando todas já ganharam e o ciclo reiniciou. */
+  cycleReset: boolean;
+}
+
+/**
+ * Regra de não-repetição entre sorteios (função pura): ganhadoras de
+ * sorteios anteriores só concorrem de novo quando TODAS as inscritas já
+ * ganharam alguma vez (ciclo reinicia). Com pelo menos uma inscrita que
+ * nunca ganhou, as anteriores ficam fora deste sorteio.
+ */
+export function raffleEligibleParticipants(
+  participants: RaffleParticipantSnapshot[],
+  previousWinnerClientIds: ReadonlySet<number>,
+): RaffleEligibility {
+  const neverWon = participants.filter((p) => !previousWinnerClientIds.has(p.clientId));
+  if (neverWon.length > 0) {
+    return {
+      eligible: neverWon,
+      excludedPreviousWinners: participants.length - neverWon.length,
+      cycleReset: false,
+    };
+  }
+  return { eligible: participants, excludedPreviousWinners: 0, cycleReset: participants.length > 0 };
+}
+
 export const RAFFLE_DRAW_ALGORITHM =
   'vencedor = HMAC-SHA256(seed, participantsHash) mod nº de participantes; ' +
   'participantsHash = SHA-256(seed + "." + JSON canônico do snapshot ordenado por entryId)';

@@ -39,7 +39,7 @@ import {
   servicesTable,
   type AppointmentStatus,
 } from '@workspace/db';
-import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, type SQL } from 'drizzle-orm';
+import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
 import { anamnesisStatusForClient } from '../lib/anamnesis.js';
 import {
   cancelPromotionRedemption,
@@ -68,7 +68,7 @@ import {
   type AppointmentRow,
   type DbExecutor,
 } from '../lib/availability.js';
-import { asyncHandler, badRequest, notFound } from '../lib/errors.js';
+import { asyncHandler, badRequest, forbidden, notFound } from '../lib/errors.js';
 import {
   CATEGORY_SERVICOS,
   CATEGORY_SINAIS,
@@ -114,8 +114,17 @@ import {
   type ConsentChoices,
 } from '../lib/consent.js';
 import { clientIp } from '../lib/session.js';
-import { dateOnlySchema, parseBody, parseIdParam, parseQuery } from '../lib/validation.js';
-import { authUser, requireAdmin, requireAuth } from '../middlewares/auth.js';
+import {
+  dateOnlySchema,
+  nameSchema,
+  optionalEmailSchema,
+  optionalWhatsappBrSchema,
+  parseBody,
+  parseIdParam,
+  parseQuery,
+  whatsappBrSchema,
+} from '../lib/validation.js';
+import { authUser, requireAdmin, requireAdminOrProfessional, requireAuth } from '../middlewares/auth.js';
 import { enrichAppointments } from './shared.js';
 
 export const appointmentsRouter = Router();
@@ -258,7 +267,9 @@ interface CreateAppointmentInput {
   professionalId: number;
   serviceId: number;
   startsAt: Date;
-  source: 'cliente' | 'admin';
+  source: 'cliente' | 'admin' | 'profissional';
+  /** Profissional agendando manualmente: cliente existente só se ela já atendeu. */
+  restrictClientToProfessionalId?: number;
   status?: 'aguardando_confirmacao' | 'confirmado';
   force?: boolean;
   notes?: string | null;
@@ -300,24 +311,54 @@ async function createAppointment(
       effective.priceCents,
     );
     assertCatalogBookable(effective, {
+      // Encaixe dispensa habilitação só p/ admin; profissional só
+      // agenda serviço que ela realiza.
       allowNotEnabled: input.source === 'admin' && input.force === true,
     });
 
     let clientId = input.clientId;
     let clientName: string;
+    let clientJustCreated = false;
     if (input.newClient) {
-      const [created] = await tx
-        .insert(clientsTable)
-        .values({
-          name: input.newClient.name,
-          phone: input.newClient.phone ?? null,
-          whatsapp: input.newClient.whatsapp ?? input.newClient.phone ?? null,
-          email: input.newClient.email ?? null,
-        })
-        .returning();
-      if (!created) throw new Error('insert clients sem retorno');
-      clientId = created.id;
-      clientName = created.name;
+      // Anti-duplicidade do fluxo manual: se já existe cadastro com o
+      // mesmo e-mail (exato, sem caixa), agenda nele em vez de criar
+      // outra linha — o histórico fica junto e o vínculo futuro com a
+      // conta continua valendo. Sem e-mail, cria cadastro novo.
+      const email = input.newClient.email?.trim().toLowerCase() || null;
+      const [sameEmail] = email
+        ? await tx
+            .select()
+            .from(clientsTable)
+            .where(sql`lower(${clientsTable.email}) = ${email}`)
+            .orderBy(asc(clientsTable.id))
+            .limit(1)
+        : [];
+      if (sameEmail) {
+        if (!sameEmail.isActive) throw unprocessable('Esta cliente está inativa no cadastro.');
+        clientId = sameEmail.id;
+        clientName = sameEmail.name;
+        const whatsapp = input.newClient.whatsapp ?? input.newClient.phone ?? null;
+        if (whatsapp && !sameEmail.whatsapp) {
+          await tx
+            .update(clientsTable)
+            .set({ whatsapp, phone: sameEmail.phone ?? whatsapp })
+            .where(eq(clientsTable.id, sameEmail.id));
+        }
+      } else {
+        const [created] = await tx
+          .insert(clientsTable)
+          .values({
+            name: input.newClient.name,
+            phone: input.newClient.phone ?? input.newClient.whatsapp ?? null,
+            whatsapp: input.newClient.whatsapp ?? input.newClient.phone ?? null,
+            email,
+          })
+          .returning();
+        if (!created) throw new Error('insert clients sem retorno');
+        clientId = created.id;
+        clientName = created.name;
+        clientJustCreated = true;
+      }
     } else {
       const [client] = await tx
         .select()
@@ -327,6 +368,24 @@ async function createAppointment(
       if (!client) throw notFound('Cliente não encontrada.');
       if (!client.isActive) throw unprocessable('Esta cliente está inativa no cadastro.');
       clientName = client.name;
+    }
+
+    if (input.restrictClientToProfessionalId != null && !clientJustCreated) {
+      const [attended] = await tx
+        .select({ id: appointmentsTable.id })
+        .from(appointmentsTable)
+        .where(
+          and(
+            eq(appointmentsTable.clientId, clientId as number),
+            eq(appointmentsTable.professionalId, input.restrictClientToProfessionalId),
+          ),
+        )
+        .limit(1);
+      if (!attended) {
+        throw forbidden(
+          'Você só agenda manualmente para clientes que já atendeu (ou cadastre uma cliente nova). Para outra cliente do salão, peça à administração.',
+        );
+      }
     }
 
     // Consentimento persistente no ato da reserva (decisão do Alex):
@@ -350,7 +409,7 @@ async function createAppointment(
       durationMinutes: effective.durationMinutes,
       bufferMinutes: effective.bufferMinutes,
       policy,
-      force: input.source === 'admin' && input.force === true,
+      force: input.source !== 'cliente' && input.force === true,
     });
 
     // Pacote de serviços: se a cliente tem pacote ativo cobrindo o
@@ -395,7 +454,7 @@ async function createAppointment(
 
     const status =
       input.status ??
-      (input.source === 'admin'
+      (input.source !== 'cliente'
         ? 'confirmado'
         : policy.autoConfirm
           ? 'confirmado'
@@ -902,7 +961,7 @@ const agendaQuery = z.object({
 
 appointmentsRouter.get(
   '/admin/agenda',
-  ...requireAdmin,
+  ...requireAdminOrProfessional,
   asyncHandler(async (req, res) => {
     const query = parseQuery(agendaQuery, req);
     const today = localDateOnly(new Date());
@@ -918,8 +977,11 @@ appointmentsRouter.get(
       gte(appointmentsTable.startsAt, from),
       lt(appointmentsTable.startsAt, to),
     ];
-    if (query.professionalId !== undefined) {
-      conditions.push(eq(appointmentsTable.professionalId, query.professionalId));
+    // Profissional só enxerga a agenda dela, peça o que pedir.
+    const scopedProfessionalId =
+      req.authUser?.role === 'professional' ? req.linkedProfessional?.id : query.professionalId;
+    if (scopedProfessionalId !== undefined) {
+      conditions.push(eq(appointmentsTable.professionalId, scopedProfessionalId));
     }
     if (query.serviceId !== undefined) {
       conditions.push(eq(appointmentsTable.serviceId, query.serviceId));
@@ -941,12 +1003,16 @@ appointmentsRouter.get(
 const adminCreateSchema = z
   .object({
     clientId: idSchema.optional(),
+    // Cliente nova criada no fluxo manual: nome + WhatsApp são o
+    // mínimo (validação BR real, normalizado p/ dígitos); e-mail é
+    // opcional e é a chave do vínculo futuro — se ela se cadastrar
+    // depois com esse e-mail, a conta herda este histórico.
     newClient: z
       .object({
-        name: z.string().trim().min(2, 'Informe o nome da cliente.').max(120),
-        phone: z.string().trim().max(30).optional().nullable(),
-        whatsapp: z.string().trim().max(30).optional().nullable(),
-        email: z.string().trim().email('Informe um e-mail válido.').max(254).optional().nullable(),
+        name: nameSchema,
+        phone: optionalWhatsappBrSchema,
+        whatsapp: whatsappBrSchema,
+        email: optionalEmailSchema,
       })
       .optional(),
     professionalId: idSchema,
@@ -964,10 +1030,21 @@ const adminCreateSchema = z
 
 appointmentsRouter.post(
   '/admin/appointments',
-  ...requireAdmin,
+  ...requireAdminOrProfessional,
   asyncHandler(async (req, res) => {
     const me = authUser(req);
     const body = parseBody(adminCreateSchema, req);
+    const isProfessional = me.role === 'professional';
+    if (isProfessional) {
+      // Agendamento manual da profissional: só na agenda dela, sem
+      // promoção/desconto por conta própria (isso é do admin).
+      if (!req.linkedProfessional || body.professionalId !== req.linkedProfessional.id) {
+        throw forbidden('Você só pode agendar manualmente na sua própria agenda.');
+      }
+      if (body.promotionId != null) {
+        throw forbidden('Promoção no agendamento manual é só com a administração.');
+      }
+    }
     const { appointment: created, packageLinked, packageNotice, cancellationPolicyNotice } =
       await createAppointment({
       clientId: body.clientId,
@@ -975,7 +1052,10 @@ appointmentsRouter.post(
       professionalId: body.professionalId,
       serviceId: body.serviceId,
       startsAt: parseInstant(body.startsAt),
-      source: 'admin',
+      source: isProfessional ? 'profissional' : 'admin',
+      restrictClientToProfessionalId: isProfessional
+        ? req.linkedProfessional?.id
+        : undefined,
       status: body.status,
       force: body.force === true,
       notes: body.notes ?? null,
@@ -991,7 +1071,7 @@ appointmentsRouter.post(
       entity: 'appointments',
       entityId: created.id,
       metadata: {
-        source: 'admin',
+        source: isProfessional ? 'profissional' : 'admin',
         force: body.force === true,
         newClient: body.newClient != null,
         status: created.status,
@@ -1060,12 +1140,28 @@ async function appointmentOr404(
 
 appointmentsRouter.patch(
   '/admin/appointments/:id',
-  ...requireAdmin,
+  ...requireAdminOrProfessional,
   asyncHandler(async (req, res) => {
     const me = authUser(req);
     const id = parseIdParam(req);
     const body = parseBody(adminPatchSchema, req);
     const existing = await appointmentOr404(db, id);
+    if (me.role === 'professional') {
+      if (!req.linkedProfessional || existing.professionalId !== req.linkedProfessional.id) {
+        throw notFound('Agendamento não encontrado.');
+      }
+      if (
+        (body.professionalId !== undefined &&
+          body.professionalId !== req.linkedProfessional.id) ||
+        body.priceCents !== undefined ||
+        body.discountCents !== undefined ||
+        body.promotionId !== undefined
+      ) {
+        throw forbidden(
+          'Na sua agenda você remarca e anota; preço, desconto e troca de profissional são da administração.',
+        );
+      }
+    }
     const targetProfessionalId = body.professionalId ?? existing.professionalId;
 
     const result = await db.transaction(async (tx) => {
@@ -1537,12 +1633,18 @@ const statusBodySchema = z.object({ status: statusSchema, reason: reasonSchema }
 
 appointmentsRouter.post(
   '/admin/appointments/:id/status',
-  ...requireAdmin,
+  ...requireAdminOrProfessional,
   asyncHandler(async (req, res) => {
     const me = authUser(req);
     const id = parseIdParam(req);
     const body = parseBody(statusBodySchema, req);
     const existing = await appointmentOr404(db, id);
+    if (
+      me.role === 'professional' &&
+      (!req.linkedProfessional || existing.professionalId !== req.linkedProfessional.id)
+    ) {
+      throw notFound('Agendamento não encontrado.');
+    }
 
     const result = await db.transaction(async (tx) => {
       await lockSalonAgenda(tx);

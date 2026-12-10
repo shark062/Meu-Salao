@@ -57,6 +57,18 @@ export const requireAuth: RequestHandler = asyncHandler(
     if (!user) throw unauthorized();
     if (!user.isActive) throw forbidden('Conta inativa. Fale com o salão.');
 
+    // Senha temporária (conta de profissional criada pelo admin): até
+    // trocar, a sessão só serve para ver quem é, trocar a senha e sair.
+    if (user.mustChangePassword) {
+      const path = new URL(req.originalUrl, 'http://interno').pathname;
+      const allowed = ['/api/auth/me', '/api/auth/change-password', '/api/auth/logout'];
+      if (!allowed.includes(path)) {
+        throw forbidden(
+          'Troque a senha temporária para começar a usar o app.',
+        );
+      }
+    }
+
     req.authUser = publicUser(user);
     req.authSessionTokenHash = tokenHash;
     next();
@@ -73,6 +85,57 @@ export function requireRole(...roles: UserRole[]): RequestHandler {
 }
 
 export const requireAdmin: RequestHandler[] = [requireAuth, requireRole('admin')];
+
+/**
+ * Únicas rotas sob /api/admin que uma profissional pode alcançar (o
+ * escopo fino — vínculo ativo criado pelo admin, só a agenda/clientes
+ * dela — continua conferido dentro de cada rota):
+ * - agenda dela + agendamento manual p/ as clientes dela (+ remarcar
+ *   e mudar status dos atendimentos dela);
+ * - buscar as clientes que ela atende (p/ o agendamento manual);
+ * - relatório dela (só o id dela; conferido na rota);
+ * - importar contatos da própria agenda (decisão do dono);
+ * - solicitar/ver solicitações de desconto (aprovar é só admin);
+ * - ler a anamnese de cliente que ela atende.
+ * Todo o resto de /api/admin é exclusivo do admin: financeiro geral,
+ * gerenciar profissionais/serviços, configurações do salão etc.
+ */
+const PROFESSIONAL_ADMIN_ALLOWLIST: ReadonlyArray<{ method: string; pattern: RegExp }> = [
+  { method: 'GET', pattern: /^\/agenda\/?$/ },
+  { method: 'POST', pattern: /^\/appointments\/?$/ },
+  { method: 'PATCH', pattern: /^\/appointments\/\d+\/?$/ },
+  { method: 'POST', pattern: /^\/appointments\/\d+\/status\/?$/ },
+  { method: 'GET', pattern: /^\/clients\/?$/ },
+  { method: 'GET', pattern: /^\/reports\/professionals\/\d+\/?$/ },
+  { method: 'POST', pattern: /^\/clients\/import\/preview\/?$/ },
+  { method: 'POST', pattern: /^\/clients\/import\/?$/ },
+  { method: 'GET', pattern: /^\/discount-approvals\/?$/ },
+  { method: 'POST', pattern: /^\/discount-approvals\/?$/ },
+  { method: 'GET', pattern: /^\/anamneses\/\d+\/?$/ },
+];
+
+/**
+ * Trava global da área administrativa (montada em app.ts em /api/admin,
+ * antes de todos os routers): cliente comum recebe 403 em QUALQUER
+ * rota /api/admin — inclusive uma rota futura que esqueça o
+ * requireAdmin — e profissional só passa na allowlist acima. Admin
+ * passa sempre. As guardas por rota continuam valendo (defesa em
+ * profundidade); esta trava é a rede de segurança.
+ * Deve vir depois de requireAuth.
+ */
+export const adminAreaGuard: RequestHandler = (req, _res, next) => {
+  if (!req.authUser) return next(unauthorized());
+  if (req.authUser.role === 'admin') return next();
+  if (
+    req.authUser.role === 'professional' &&
+    PROFESSIONAL_ADMIN_ALLOWLIST.some(
+      (entry) => entry.method === req.method && entry.pattern.test(req.path),
+    )
+  ) {
+    return next();
+  }
+  return next(forbidden());
+};
 
 export type ProfessionalRow = typeof professionalsTable.$inferSelect;
 

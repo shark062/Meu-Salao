@@ -11,6 +11,7 @@
  * ATENÇÃO ao registrar: montar professionalsRouter ANTES de salonRouter —
  * o GET /professionals antigo (salon.ts) é substituído por este.
  */
+import { randomInt } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import {
@@ -28,6 +29,7 @@ import {
   usersTable,
 } from '@workspace/db';
 import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
+import { hashPassword } from '../lib/auth.js';
 import { logAudit } from '../lib/audit.js';
 import { salonDayRange } from '../lib/dates.js';
 import { asyncHandler, badRequest, conflict, isUniqueViolation, notFound } from '../lib/errors.js';
@@ -35,6 +37,7 @@ import { clientIp } from '../lib/session.js';
 import {
   dateOnlySchema,
   dateTimeSchema,
+  emailSchema,
   nameSchema,
   optionalCentsSchema,
   optionalImageSchema,
@@ -207,8 +210,22 @@ async function detailOf(row: ProfessionalRow) {
       )
       .orderBy(asc(scheduleBlocksTable.startsAt)),
   ]);
+  const [account] = row.userId
+    ? await db
+        .select({
+          id: usersTable.id,
+          email: usersTable.email,
+          role: usersTable.role,
+          isActive: usersTable.isActive,
+          mustChangePassword: usersTable.mustChangePassword,
+        })
+        .from(usersTable)
+        .where(eq(usersTable.id, row.userId))
+        .limit(1)
+    : [];
   return {
     ...serializeAdminProfessional(row, servicesMap.get(row.id) ?? []),
+    account: account ?? null,
     schedules,
     blocks: blocks.map(serializeBlock),
   };
@@ -435,11 +452,43 @@ async function syncProfessionalPhoto(
 async function assertLinkableUser(userId: number | null | undefined): Promise<void> {
   if (userId == null) return;
   const [user] = await db
-    .select({ id: usersTable.id })
+    .select({ id: usersTable.id, role: usersTable.role })
     .from(usersTable)
     .where(eq(usersTable.id, userId))
     .limit(1);
   if (!user) throw badRequest('Conta vinculada não encontrada.');
+  if (user.role === 'admin') {
+    throw badRequest('A conta de administradora não pode ser vinculada como profissional.');
+  }
+}
+
+/**
+ * Papel acompanha o vínculo (só o admin vincula/desvincula): conta
+ * vinculada a profissional ativa vira 'professional'; ao desvincular,
+ * volta a 'client' e as sessões caem. Ninguém se auto-promove — o
+ * cadastro público nasce cliente e só este caminho muda o papel.
+ */
+async function syncLinkedRole(
+  tx: TxExecutor,
+  beforeUserId: number | null,
+  afterUserId: number | null,
+): Promise<void> {
+  if (beforeUserId && beforeUserId !== afterUserId) {
+    await tx
+      .update(usersTable)
+      .set({ role: 'client' })
+      .where(and(eq(usersTable.id, beforeUserId), eq(usersTable.role, 'professional')));
+    await tx
+      .update(sessionsTable)
+      .set({ revokedAt: new Date() })
+      .where(and(eq(sessionsTable.userId, beforeUserId), isNull(sessionsTable.revokedAt)));
+  }
+  if (afterUserId) {
+    await tx
+      .update(usersTable)
+      .set({ role: 'professional' })
+      .where(and(eq(usersTable.id, afterUserId), eq(usersTable.role, 'client')));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -566,6 +615,7 @@ professionalsRouter.post(
         if (!row) throw new Error('insert professionals sem retorno');
         if (services) await replaceServices(tx, row.id, services);
         if (schedules) await replaceSchedules(tx, row.id, schedules);
+        await syncLinkedRole(tx, null, row.userId);
         return syncProfessionalPhoto(tx, row, fields.photoUrl !== undefined);
       });
     } catch (err) {
@@ -636,6 +686,7 @@ professionalsRouter.patch(
         }
         if (services) await replaceServices(tx, id, services);
         if (schedules) await replaceSchedules(tx, id, schedules);
+        await syncLinkedRole(tx, before.userId, row.userId);
         return syncProfessionalPhoto(tx, row, fields.photoUrl !== undefined);
       });
     } catch (err) {
@@ -664,6 +715,196 @@ professionalsRouter.patch(
       ip: clientIp(req),
     });
     res.json(await detailOf(updated));
+  }),
+);
+
+
+// ---------------------------------------------------------------------------
+// Conta de acesso da profissional (só admin cria/vincula/desativa)
+// ---------------------------------------------------------------------------
+// Sem conta criada/vinculada pelo admin, a profissional NÃO entra na
+// área administrativa. Conta nova nasce com senha temporária (exibida
+// uma única vez ao admin p/ repassar) e troca obrigatória no 1º login.
+
+function temporaryPassword(): string {
+  const alphabet = 'abcdefghjkmnpqrstuvwxyz23456789';
+  const group = () =>
+    Array.from({ length: 4 }, () => alphabet[randomInt(alphabet.length)]).join('');
+  return `${group()}-${group()}-${group()}`;
+}
+
+const createAccountSchema = z.object({ email: emailSchema });
+
+professionalsRouter.post(
+  '/admin/professionals/:id/account',
+  ...requireAdmin,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const id = parseIdParam(req);
+    const { email } = parseBody(createAccountSchema, req);
+    const professional = await getProfessionalOr404(id);
+    if (professional.userId) {
+      throw conflict(
+        'Esta profissional já tem conta vinculada. Use redefinir senha ou desative o acesso antes.',
+      );
+    }
+    const [existing] = await db
+      .select()
+      .from(usersTable)
+      .where(eq(usersTable.email, email))
+      .limit(1);
+    if (existing?.role === 'admin') {
+      throw badRequest('Este e-mail é da administradora e não pode virar conta de profissional.');
+    }
+    if (existing) {
+      const [linkedElsewhere] = await db
+        .select({ id: professionalsTable.id })
+        .from(professionalsTable)
+        .where(eq(professionalsTable.userId, existing.id))
+        .limit(1);
+      if (linkedElsewhere) {
+        throw conflict('Este e-mail já está vinculado a outra profissional.');
+      }
+    }
+
+    const temp = existing ? null : temporaryPassword();
+    const passwordHash = temp ? await hashPassword(temp) : null;
+    let account;
+    try {
+      account = await db.transaction(async (tx) => {
+        let user = existing;
+        if (!user) {
+          const [created] = await tx
+            .insert(usersTable)
+            .values({
+              name: professional.name,
+              email,
+              passwordHash: passwordHash!,
+              role: 'professional',
+              phone: professional.phone,
+              whatsapp: professional.phone,
+              mustChangePassword: true,
+              isActive: true,
+            })
+            .returning();
+          if (!created) throw new Error('insert users sem retorno');
+          user = created;
+        } else {
+          const [promoted] = await tx
+            .update(usersTable)
+            .set({ role: 'professional', isActive: true })
+            .where(eq(usersTable.id, user.id))
+            .returning();
+          user = promoted ?? user;
+          // Sessões antigas de cliente caem: o próximo login já entra
+          // com o escopo de profissional.
+          await tx
+            .update(sessionsTable)
+            .set({ revokedAt: new Date() })
+            .where(and(eq(sessionsTable.userId, user.id), isNull(sessionsTable.revokedAt)));
+        }
+        await tx
+          .update(professionalsTable)
+          .set({ userId: user.id })
+          .where(eq(professionalsTable.id, id));
+        return user;
+      });
+    } catch (err) {
+      if (isUniqueViolation(err)) {
+        throw conflict('Este e-mail já está em uso ou vinculado a outra profissional.');
+      }
+      throw err;
+    }
+
+    await logAudit({
+      userId: me.id,
+      action: existing ? 'professional.account_link' : 'professional.account_create',
+      entity: 'professionals',
+      entityId: id,
+      metadata: { accountUserId: account.id, email: account.email },
+      ip: clientIp(req),
+    });
+    res.status(201).json({
+      account: {
+        id: account.id,
+        email: account.email,
+        role: account.role,
+        mustChangePassword: account.mustChangePassword,
+      },
+      // Senha temporária só nesta resposta, uma única vez.
+      temporaryPassword: temp,
+      linkedExistingAccount: Boolean(existing),
+    });
+  }),
+);
+
+professionalsRouter.post(
+  '/admin/professionals/:id/account/reset-password',
+  ...requireAdmin,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const id = parseIdParam(req);
+    const professional = await getProfessionalOr404(id);
+    if (!professional.userId) throw badRequest('Esta profissional ainda não tem conta de acesso.');
+    const temp = temporaryPassword();
+    await db.transaction(async (tx) => {
+      await tx
+        .update(usersTable)
+        .set({ passwordHash: await hashPassword(temp), mustChangePassword: true })
+        .where(eq(usersTable.id, professional.userId!));
+      await tx
+        .update(sessionsTable)
+        .set({ revokedAt: new Date() })
+        .where(
+          and(eq(sessionsTable.userId, professional.userId!), isNull(sessionsTable.revokedAt)),
+        );
+    });
+    await logAudit({
+      userId: me.id,
+      action: 'professional.account_reset_password',
+      entity: 'professionals',
+      entityId: id,
+      metadata: { accountUserId: professional.userId },
+      ip: clientIp(req),
+    });
+    res.json({ temporaryPassword: temp });
+  }),
+);
+
+professionalsRouter.delete(
+  '/admin/professionals/:id/account',
+  ...requireAdmin,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const id = parseIdParam(req);
+    const professional = await getProfessionalOr404(id);
+    if (!professional.userId) throw badRequest('Esta profissional não tem conta vinculada.');
+    const accountUserId = professional.userId;
+    await db.transaction(async (tx) => {
+      await tx
+        .update(professionalsTable)
+        .set({ userId: null })
+        .where(eq(professionalsTable.id, id));
+      // Acesso administrativo desligado na hora: papel volta a cliente
+      // e todas as sessões são revogadas.
+      await tx
+        .update(usersTable)
+        .set({ role: 'client', mustChangePassword: false })
+        .where(and(eq(usersTable.id, accountUserId), eq(usersTable.role, 'professional')));
+      await tx
+        .update(sessionsTable)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(sessionsTable.userId, accountUserId), isNull(sessionsTable.revokedAt)));
+    });
+    await logAudit({
+      userId: me.id,
+      action: 'professional.account_deactivate',
+      entity: 'professionals',
+      entityId: id,
+      metadata: { accountUserId },
+      ip: clientIp(req),
+    });
+    res.json({ ok: true });
   }),
 );
 

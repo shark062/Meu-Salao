@@ -45,16 +45,13 @@ import {
 } from '../lib/availability.js';
 import {
   cancelPromotionRedemption,
-  drawWinnerIndex,
-  generateDrawSeed,
-  hashParticipants,
   promotionUsage,
-  RAFFLE_DRAW_ALGORITHM,
   RAFFLE_LEGAL_NOTICE,
-  type RaffleParticipantSnapshot,
+  RAFFLE_NO_REPEAT_RULE,
 } from '../lib/campaigns.js';
+import { drawRaffleById, previousWinnerClientIds } from '../lib/raffle-draw.js';
 import { asyncHandler, badRequest, conflict, isUniqueViolation, notFound } from '../lib/errors.js';
-import { notifyAdmins, notifyClient, notifyUsers } from '../lib/notify.js';
+import { notifyClient, notifyUsers } from '../lib/notify.js';
 import { NO_ANNOUNCEMENT, announcePromotion } from '../lib/promotion-announce.js';
 import { clientIp } from '../lib/session.js';
 import {
@@ -473,6 +470,7 @@ async function serializeRaffles(rows: RaffleRow[], clientId: number | null) {
       entriesOpen:
         row.status === 'ativa' && inWindow(row.startsAt, row.endsAt, now),
       legalNotice: RAFFLE_LEGAL_NOTICE,
+      noRepeatRule: RAFFLE_NO_REPEAT_RULE,
     };
   });
 }
@@ -531,6 +529,8 @@ const raffleFields = {
   drawAt: instantFieldSchema,
   status: raffleStatusSchema.optional(),
   resultNotes: optionalTextSchema('Observações do resultado', 2000),
+  /** true (padrão): worker apura sozinho em drawAt; false: só manual. */
+  autoDraw: z.boolean().optional(),
 };
 
 const raffleCreateSchema = z.object(raffleFields);
@@ -549,6 +549,7 @@ interface RaffleValues {
   drawAt: Date | null;
   status: RaffleStatus;
   resultNotes: string | null;
+  autoDraw: boolean;
 }
 
 function validateRaffleDates(values: RaffleValues): void {
@@ -581,6 +582,7 @@ campaignsRouter.post(
       drawAt: body.drawAt ? parseCampaignInstant(body.drawAt, 'data do sorteio') : null,
       status,
       resultNotes: body.resultNotes ?? null,
+      autoDraw: body.autoDraw ?? true,
     };
     validateRaffleDates(values);
     const [created] = await db.insert(rafflesTable).values(values).returning();
@@ -652,6 +654,7 @@ async function updateRaffle(req: Request, res: Response) {
         : current.drawAt,
     status,
     resultNotes: body.resultNotes !== undefined ? body.resultNotes : current.resultNotes,
+    autoDraw: body.autoDraw ?? current.autoDraw,
   };
   validateRaffleDates(values);
   const [updated] = await db
@@ -862,6 +865,10 @@ campaignsRouter.get(
       .innerJoin(clientsTable, eq(clientsTable.id, raffleEntriesTable.clientId))
       .where(eq(raffleEntriesTable.raffleId, id))
       .orderBy(asc(raffleEntriesTable.id));
+    // Não-repetição: quem já ganhou antes só concorre se TODAS já ganharam.
+    const previousWinners = await previousWinnerClientIds(db, id);
+    const cycleReset =
+      rows.length > 0 && rows.every((row) => previousWinners.has(row.entry.clientId));
     res.json(
       rows.map((row) => ({
         ...serializeEntry(row.entry),
@@ -869,6 +876,9 @@ campaignsRouter.get(
         clientPhone: row.clientPhone,
         clientWhatsapp: row.clientWhatsapp,
         isWinner: raffle.winnerClientId === row.entry.clientId,
+        hasWonBefore: previousWinners.has(row.entry.clientId),
+        eligible: cycleReset || !previousWinners.has(row.entry.clientId),
+        cycleReset,
       })),
     );
   }),
@@ -890,120 +900,64 @@ campaignsRouter.post(
     const me = authUser(req);
     const id = parseIdParam(req);
     const body = parseBody(drawSchema, req);
-
-    const result = await db.transaction(async (tx) => {
-      const [raffle] = await tx
-        .select()
-        .from(rafflesTable)
-        .where(eq(rafflesTable.id, id))
-        .limit(1)
-        .for('update');
-      if (!raffle) throw notFound('Sorteio não encontrado.');
-      if (raffle.status === 'sorteada') {
-        throw conflict('Este sorteio já foi realizado. Re-sorteio não é permitido.');
-      }
-      if (raffle.status !== 'ativa' && raffle.status !== 'encerrada') {
-        throw unprocessable(
-          raffle.status === 'cancelada'
-            ? 'Sorteio cancelado não pode ser sorteado.'
-            : 'Ative ou encerre o sorteio antes de sortear.',
-        );
-      }
-      const participants = await tx
-        .select({
-          entryId: raffleEntriesTable.id,
-          clientId: raffleEntriesTable.clientId,
-          clientName: clientsTable.name,
-          enteredAt: raffleEntriesTable.createdAt,
-        })
-        .from(raffleEntriesTable)
-        .innerJoin(clientsTable, eq(clientsTable.id, raffleEntriesTable.clientId))
-        .where(eq(raffleEntriesTable.raffleId, id))
-        .orderBy(asc(raffleEntriesTable.id));
-      if (participants.length === 0) {
-        throw unprocessable('Não há participantes neste sorteio.');
-      }
-      const snapshot: RaffleParticipantSnapshot[] = participants.map((participant) => ({
-        entryId: participant.entryId,
-        clientId: participant.clientId,
-        clientName: participant.clientName,
-        enteredAt: participant.enteredAt.toISOString(),
-      }));
-      const seed = body.seed ?? generateDrawSeed();
-      const participantsHash = hashParticipants(seed, snapshot);
-      const winnerIndex = drawWinnerIndex(seed, participantsHash, snapshot.length);
-      const winner = snapshot[winnerIndex] as RaffleParticipantSnapshot;
-      const drawnAt = new Date();
-      const resultNotes =
-        body.resultNotes !== undefined && body.resultNotes !== null
-          ? body.resultNotes
-          : (raffle.resultNotes ??
-            `Sorteio realizado com ${snapshot.length} participante(s). Vencedora: ${winner.clientName}.`);
-      const [updated] = await tx
-        .update(rafflesTable)
-        .set({
-          status: 'sorteada',
-          winnerClientId: winner.clientId,
-          drawSeed: seed,
-          participantsSnapshot: snapshot as unknown as Array<Record<string, unknown>>,
-          participantsHash,
-          drawnAt,
-          resultNotes,
-        })
-        .where(eq(rafflesTable.id, id))
-        .returning();
-      if (!updated) throw notFound('Sorteio não encontrado.');
-
-      const data = {
-        raffleId: id,
-        winnerClientId: winner.clientId,
-        participantsHash,
-        participantsCount: snapshot.length,
-      };
-      await notifyClient(tx, winner.clientId, {
-        kind: 'raffle.won',
-        title: 'Você ganhou o sorteio!',
-        body: `Parabéns! Você foi a vencedora do sorteio "${raffle.name}"${raffle.prize ? ` e ganhou: ${raffle.prize}` : ''}. Fale com o salão para receber seu prêmio.`,
-        data,
-      });
-      await notifyAdmins(
-        tx,
-        {
-          kind: 'raffle.drawn',
-          title: 'Sorteio realizado',
-          body: `O sorteio "${raffle.name}" foi realizado com ${snapshot.length} participante(s). Vencedora: ${winner.clientName}.`,
-          data,
-        },
-        { excludeUserId: me.id },
-      );
-      return { raffle: updated, snapshot, seed, participantsHash, winnerIndex, winner };
-    });
-
-    await logAudit({
-      userId: me.id,
-      action: 'raffle.draw',
-      entity: 'raffles',
-      entityId: id,
-      metadata: {
-        winnerClientId: result.winner.clientId,
-        winnerEntryId: result.winner.entryId,
-        participantsCount: result.snapshot.length,
-        participantsHash: result.participantsHash,
-        seedProvidedByAdmin: body.seed !== undefined,
-      },
-      ip: clientIp(req),
+    // Apuração compartilhada com o automático (lib/raffle-draw.ts):
+    // não-repetição de ganhadora, snapshot elegível, seed/hash,
+    // notificações e auditoria na mesma transação.
+    const result = await drawRaffleById(id, {
+      actorUserId: me.id,
+      seed: body.seed,
+      resultNotes: body.resultNotes,
     });
     res.json({
       ...(await serializeRaffle(result.raffle, null)),
       draw: {
         seed: result.seed,
         participantsHash: result.participantsHash,
-        participantsCount: result.snapshot.length,
+        participantsCount: result.participantsCount,
+        eligibleCount: result.eligibleCount,
+        excludedPreviousWinners: result.excludedPreviousWinners,
+        cycleReset: result.cycleReset,
+        drawMode: result.drawMode,
         participantsSnapshot: result.snapshot,
         winnerIndex: result.winnerIndex,
         winner: { clientId: result.winner.clientId, clientName: result.winner.clientName, entryId: result.winner.entryId },
-        algorithm: RAFFLE_DRAW_ALGORITHM,
+        algorithm: result.algorithm,
+        noRepeatRule: RAFFLE_NO_REPEAT_RULE,
+        notification: result.notification,
       },
+    });
+  }),
+);
+
+/** Histórico de ganhadoras (admin): todos os sorteios já apurados. */
+campaignsRouter.get(
+  '/admin/raffles/winners',
+  ...requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const rows = await db
+      .select()
+      .from(rafflesTable)
+      .where(eq(rafflesTable.status, 'sorteada'))
+      .orderBy(desc(rafflesTable.drawnAt), desc(rafflesTable.id));
+    const serialized = await serializeRaffles(rows, null);
+    res.json({
+      noRepeatRule: RAFFLE_NO_REPEAT_RULE,
+      items: serialized.map((r) => ({
+        raffleId: r.id,
+        name: r.name,
+        prize: r.prize,
+        winnerClientId: r.winnerClientId,
+        winnerClientName: r.winnerClientName,
+        drawnAt: r.drawnAt,
+        drawMode: r.drawMode,
+        participantsCount: Array.isArray(r.participantsSnapshot)
+          ? r.participantsSnapshot.length
+          : null,
+        eligibleCount: r.eligibleCount,
+        excludedPreviousWinners: r.excludedPreviousWinners,
+        cycleReset: r.cycleReset,
+        participantsHash: r.participantsHash,
+      })),
     });
   }),
 );

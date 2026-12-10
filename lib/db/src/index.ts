@@ -57,6 +57,11 @@ export const pool = new pg.Pool({
   connectionString,
   ssl: sslConfig(connectionString),
   max: Number(process.env.PG_POOL_MAX || 10),
+  // Performance/robustez: mantém a conexão viva (evita reabrir TLS a cada
+  // rajada) e não deixa requisição pendurada sem teto se o banco sumir.
+  keepAlive: true,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
 });
 
 export const db = drizzle(pool, { schema });
@@ -215,6 +220,9 @@ CREATE TABLE IF NOT EXISTS stock_movements (
 );
 CREATE INDEX IF NOT EXISTS stock_movements_product_id_idx ON stock_movements (product_id);
 CREATE INDEX IF NOT EXISTS stock_movements_created_by_idx ON stock_movements (created_by);
+-- Performance: custo de produtos vendidos filtra kind='venda' + período.
+CREATE INDEX IF NOT EXISTS stock_movements_kind_created_idx
+  ON stock_movements (kind, created_at);
 
 CREATE TABLE IF NOT EXISTS professional_schedules (
   id serial PRIMARY KEY,
@@ -272,6 +280,9 @@ CREATE INDEX IF NOT EXISTS appointments_client_starts_idx
 CREATE INDEX IF NOT EXISTS appointments_status_starts_idx
   ON appointments (status, starts_at);
 CREATE INDEX IF NOT EXISTS appointments_service_id_idx ON appointments (service_id);
+-- Performance: agenda geral por período sem filtro de profissional/status
+-- (os índices compostos acima não têm starts_at como 1ª coluna).
+CREATE INDEX IF NOT EXISTS appointments_starts_at_idx ON appointments (starts_at);
 `;
 
 const MIGRATIONS_SQL_PART_2 = /* sql */ `
@@ -399,6 +410,9 @@ CREATE INDEX IF NOT EXISTS financial_transactions_client_id_idx
   ON financial_transactions (client_id);
 CREATE INDEX IF NOT EXISTS financial_transactions_professional_id_idx
   ON financial_transactions (professional_id);
+-- Performance: faturamento por período filtra created_at (summary/charts).
+CREATE INDEX IF NOT EXISTS financial_transactions_created_at_idx
+  ON financial_transactions (created_at);
 
 CREATE TABLE IF NOT EXISTS commissions (
   id serial PRIMARY KEY,
@@ -419,6 +433,9 @@ CREATE INDEX IF NOT EXISTS commissions_professional_status_idx
 CREATE INDEX IF NOT EXISTS commissions_appointment_id_idx ON commissions (appointment_id);
 CREATE INDEX IF NOT EXISTS commissions_financial_transaction_id_idx
   ON commissions (financial_transaction_id);
+-- Performance: summary filtra comissões por created_at/paid_at do período.
+CREATE INDEX IF NOT EXISTS commissions_created_at_idx ON commissions (created_at);
+CREATE INDEX IF NOT EXISTS commissions_paid_at_idx ON commissions (paid_at);
 
 CREATE TABLE IF NOT EXISTS promotions (
   id serial PRIMARY KEY,
@@ -614,6 +631,7 @@ CREATE INDEX IF NOT EXISTS files_owner_user_id_idx ON files (owner_user_id);
 -- Evolução idempotente para bancos criados por versões anteriores do schema:
 -- colunas novas entram com ADD COLUMN IF NOT EXISTS (sem efeito em banco novo).
 ALTER TABLE users ADD COLUMN IF NOT EXISTS last_login_at timestamptz;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS must_change_password boolean NOT NULL DEFAULT false;
 ALTER TABLE clients ADD COLUMN IF NOT EXISTS is_active boolean NOT NULL DEFAULT true;
 ALTER TABLE services ADD COLUMN IF NOT EXISTS category text;
 ALTER TABLE services ADD COLUMN IF NOT EXISTS buffer_minutes integer NOT NULL DEFAULT 0;
@@ -701,6 +719,9 @@ ALTER TABLE commissions ADD COLUMN IF NOT EXISTS fixed_cents integer;
 -- Comissão fixa não tem percentual: percent deixa de ser NOT NULL.
 ALTER TABLE commissions ALTER COLUMN percent DROP NOT NULL;
 ALTER TABLE appointments ADD COLUMN IF NOT EXISTS completed_at timestamptz;
+-- Performance: financeiro/relatórios filtram concluídos por completed_at.
+CREATE INDEX IF NOT EXISTS appointments_status_completed_idx
+  ON appointments (status, completed_at);
 ALTER TABLE stock_movements ADD COLUMN IF NOT EXISTS unit_cost_cents integer;
 
 -- Categorias legadas em texto livre -> nomes do cadastro da Fase 6.
@@ -1078,6 +1099,19 @@ UPDATE salon_settings
  WHERE salon_name = 'Meu Salão';
 `;
 
+const MIGRATIONS_SQL_PART_9 = /* sql */ `
+-- Sorteio automático + regra de não-repetição de ganhadora.
+ALTER TABLE raffles ADD COLUMN IF NOT EXISTS auto_draw boolean NOT NULL DEFAULT true;
+ALTER TABLE raffles ADD COLUMN IF NOT EXISTS draw_mode text;
+ALTER TABLE raffles ADD COLUMN IF NOT EXISTS eligible_count integer;
+ALTER TABLE raffles ADD COLUMN IF NOT EXISTS excluded_previous_winners integer;
+ALTER TABLE raffles ADD COLUMN IF NOT EXISTS cycle_reset boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS raffles_auto_draw_idx
+  ON raffles (status, auto_draw, draw_at);
+CREATE INDEX IF NOT EXISTS raffles_winner_idx
+  ON raffles (winner_client_id) WHERE winner_client_id IS NOT NULL;
+`;
+
 /** Executa todo o DDL idempotente numa única transação. Seguro rodar a cada boot. */
 export async function runMigrations(): Promise<void> {
   const client = await pool.connect();
@@ -1091,6 +1125,7 @@ export async function runMigrations(): Promise<void> {
     await client.query(MIGRATIONS_SQL_PART_6);
     await client.query(MIGRATIONS_SQL_PART_7);
     await client.query(MIGRATIONS_SQL_PART_8);
+    await client.query(MIGRATIONS_SQL_PART_9);
     await client.query('COMMIT');
   } catch (error) {
     await client.query('ROLLBACK').catch(() => undefined);

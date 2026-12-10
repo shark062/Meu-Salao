@@ -4,10 +4,10 @@ import {
   FileSignature, MessageCircle, Play, Scissors, Trash2, UserRound, X,
 } from 'lucide-react';
 import {
-  createAdminAppointment, createAdminClient, createScheduleBlock, deleteScheduleBlock,
+  createAdminAppointment, createScheduleBlock, deleteScheduleBlock,
   fetchAdminAgenda, fetchAdminClients, fetchAdminProfessionals, fetchAdminServices,
-  fetchScheduleBlocks, patchAdminAppointment, setAdminAppointmentStatus,
-  type Appointment, type ClientRecord, type Id, type ProfessionalFull, type ScheduleBlock, type ServiceFull,
+  fetchAvailability, fetchMyProfessional, fetchScheduleBlocks, patchAdminAppointment, setAdminAppointmentStatus,
+  type Appointment, type ClientRecord, type ProfessionalFull, type ScheduleBlock, type ServiceFull, type Slot,
 } from '../lib/api';
 import {
   MONTHS_LONG, WEEKDAYS_LONG, WEEKDAYS_SHORT, addDaysISO, dateLong, dateShort, errMsg,
@@ -16,7 +16,7 @@ import {
 } from '../lib/format';
 import {
   Avatar, ConfirmDialog, EmptyState, ErrorBox, GlassCard, Loading, Modal, Notice, PageTitle,
-  SearchInput, SelectField, StatusBadge, Tabs, TextField, Toggle, useToast,
+  SearchInput, SelectField, SlotGrid, StatusBadge, Tabs, TextField, Toggle, slotKey, useToast,
 } from '../components/ui';
 import { FinalizeAppointmentModal } from './FinalizeAppointment';
 import { CancellationFeeBadge, WaiveFeeButton } from '../components/CancellationFee';
@@ -58,8 +58,13 @@ function rangeFor(mode: ViewMode, anchor: string): { fromDate: string; toDate: s
   };
 }
 
-/** View admin `agenda`. */
-export function AgendaPage() {
+/**
+ * Agenda: admin vê a geral; profissional (scope='professional') vê só
+ * a dela — o backend força o escopo, aqui a tela nem oferece o resto.
+ * Agendamento manual existe nos dois escopos; cliente nunca vê.
+ */
+export function AgendaPage({ scope = 'admin' }: { scope?: 'admin' | 'professional' }) {
+  const isProfessional = scope === 'professional';
   const { toast, show } = useToast();
   const [mode, setMode] = useState<ViewMode>('dia');
   const [anchor, setAnchor] = useState(todayISO());
@@ -107,11 +112,26 @@ export function AgendaPage() {
 
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
+    if (isProfessional) {
+      fetchMyProfessional()
+        .then((me) => {
+          setServices(me.services);
+          setProfessionals([{
+            id: me.id, name: me.name, photoUrl: me.photoUrl, specialties: null,
+            commissionPercent: null, isActive: true, notes: null,
+            services: me.services.map((svc) => ({ serviceId: svc.id })),
+            hasServiceInfo: me.services.length > 0,
+          } as ProfessionalFull]);
+          setProfessionalId(String(me.id));
+        })
+        .catch(() => { /* erro aparece ao tentar agendar */ });
+      return;
+    }
     Promise.allSettled([fetchAdminServices(), fetchAdminProfessionals()]).then(([s, p]) => {
       if (s.status === 'fulfilled') setServices(s.value.items);
       if (p.status === 'fulfilled') setProfessionals(p.value.items);
     });
-  }, []);
+  }, [isProfessional]);
 
   const byDay = useMemo(() => {
     const map = new Map<string, Appointment[]>();
@@ -194,7 +214,10 @@ export function AgendaPage() {
 
   return (
     <div className="anim-rise">
-      <PageTitle title="Agenda geral" subtitle="Atendimentos, encaixes e bloqueios do salão." />
+      <PageTitle title={isProfessional ? 'Minha agenda' : 'Agenda geral'}
+        subtitle={isProfessional
+          ? 'Seus atendimentos e agendamento manual para as suas clientes.'
+          : 'Atendimentos, encaixes e bloqueios do salão.'} />
 
       <div className="flex flex-col gap-3 mb-5">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
@@ -216,10 +239,12 @@ export function AgendaPage() {
             </button>
           </div>
         </div>
-        <div className="grid sm:grid-cols-3 gap-3">
-          <SelectField label="Profissional" value={professionalId} onChange={setProfessionalId}
-            options={[{ value: '', label: 'Todas as profissionais' },
-              ...professionals.map((p) => ({ value: String(p.id), label: p.name }))]} />
+        <div className={`grid gap-3 ${isProfessional ? 'sm:grid-cols-2' : 'sm:grid-cols-3'}`}>
+          {!isProfessional && (
+            <SelectField label="Profissional" value={professionalId} onChange={setProfessionalId}
+              options={[{ value: '', label: 'Todas as profissionais' },
+                ...professionals.map((p) => ({ value: String(p.id), label: p.name }))]} />
+          )}
           <SelectField label="Serviço" value={serviceId} onChange={setServiceId}
             options={[{ value: '', label: 'Todos os serviços' },
               ...services.map((s) => ({ value: String(s.id), label: s.name }))]} />
@@ -227,11 +252,13 @@ export function AgendaPage() {
         </div>
         <div className="flex flex-col sm:flex-row gap-3">
           <button type="button" className="btn-gold flex-1" onClick={() => { setCreating(true); setActionError(''); }}>
-            <CalendarPlus size={19} aria-hidden /> Novo agendamento
+            <CalendarPlus size={19} aria-hidden /> Novo agendamento manual
           </button>
-          <button type="button" className="btn-ghost flex-1" onClick={() => { setBlocking(true); setActionError(''); }}>
-            <CalendarOff size={19} aria-hidden /> Bloquear horário / folga
-          </button>
+          {!isProfessional && (
+            <button type="button" className="btn-ghost flex-1" onClick={() => { setBlocking(true); setActionError(''); }}>
+              <CalendarOff size={19} aria-hidden /> Bloquear horário / folga
+            </button>
+          )}
         </div>
       </div>
 
@@ -286,6 +313,7 @@ export function AgendaPage() {
                     <div className="flex flex-col gap-3">
                       {dayAppts.map((a) => (
                         <AppointmentAdminCard key={String(a.id)} a={a} compact={mode === 'semana'}
+                          canWaiveFee={!isProfessional}
                           busy={busyId === String(a.id)}
                           onStatus={(next, label, confirm) => {
                             if (confirm) setConfirmAction({ appt: a, status: next, label });
@@ -302,7 +330,7 @@ export function AgendaPage() {
                     </div>
                   ) : (
                     <EmptyState title="Nenhum atendimento"
-                      text="Nada marcado neste dia com os filtros atuais. Use Novo agendamento para encaixar uma cliente." />
+                      text="Nada marcado neste dia com os filtros atuais. Use Novo agendamento manual para marcar para uma cliente." />
                   )}
                 </section>
               );
@@ -370,6 +398,7 @@ export function AgendaPage() {
 
       {creating && (
         <NewAppointmentModal services={services} professionals={professionals}
+          fixedProfessionalId={isProfessional ? professionalId : undefined}
           initialDate={anchor}
           onClose={() => setCreating(false)}
           onCreated={async () => { setCreating(false); show('Agendamento criado.'); await load(); }} />
@@ -444,8 +473,8 @@ function MonthOverview({ days, byDay, blocksByDay, onPickDay }: {
   );
 }
 
-function AppointmentAdminCard({ a, compact, busy, onStatus, onReschedule, onLate, onFinalize, onFeeWaived }: {
-  a: Appointment; compact: boolean; busy: boolean;
+function AppointmentAdminCard({ a, compact, busy, canWaiveFee = true, onStatus, onReschedule, onLate, onFinalize, onFeeWaived }: {
+  a: Appointment; compact: boolean; busy: boolean; canWaiveFee?: boolean;
   onStatus: (status: string, label: string, confirm: boolean) => void;
   onReschedule: () => void; onLate: () => void; onFinalize: () => void;
   onFeeWaived: () => void;
@@ -499,9 +528,11 @@ function AppointmentAdminCard({ a, compact, busy, onStatus, onReschedule, onLate
             <p className="text-muted text-sm mt-1">Motivo: {a.cancelReason}</p>
           )}
           <CancellationFeeBadge appointment={a} />
-          <div className="mt-2">
-            <WaiveFeeButton appointment={a} onDone={onFeeWaived} />
-          </div>
+          {canWaiveFee && (
+            <div className="mt-2">
+              <WaiveFeeButton appointment={a} onDone={onFeeWaived} />
+            </div>
+          )}
         </div>
         {whatsapp && (
           <a className="btn-ghost !min-h-11 !px-2.5 shrink-0" target="_blank" rel="noreferrer"
@@ -526,19 +557,36 @@ function AppointmentAdminCard({ a, compact, busy, onStatus, onReschedule, onLate
   );
 }
 
-function NewAppointmentModal({ services, professionals, initialDate, onClose, onCreated }: {
-  services: ServiceFull[]; professionals: ProfessionalFull[]; initialDate: string;
+/**
+ * Agendamento manual do admin: para cliente que não usa o celular.
+ * Busca cliente existente OU cadastra nova na hora (nome + WhatsApp,
+ * e-mail opcional p/ vínculo futuro) e marca em horário livre real
+ * (mesma engine de disponibilidade/anti-conflito da reserva online).
+ * Encaixe (force) continua existindo: horário livre digitado, mas
+ * conflito com outro atendimento segue recusado pelo backend.
+ * Cliente nova + agendamento nascem numa transação só (newClient).
+ */
+function NewAppointmentModal({ services, professionals, fixedProfessionalId, initialDate, onClose, onCreated }: {
+  services: ServiceFull[]; professionals: ProfessionalFull[];
+  /** Profissional logada: agenda só na própria agenda, sem escolha. */
+  fixedProfessionalId?: string;
+  initialDate: string;
   onClose: () => void; onCreated: () => Promise<void>;
 }) {
   const [clientMode, setClientMode] = useState<'existente' | 'nova'>('existente');
   const [clientSearch, setClientSearch] = useState('');
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [clientId, setClientId] = useState('');
-  const [newClient, setNewClient] = useState({ name: '', phone: '' });
+  const [newClient, setNewClient] = useState({ name: '', phone: '', email: '' });
   const [serviceId, setServiceId] = useState('');
-  const [professionalId, setProfessionalId] = useState('');
-  const [startsAt, setStartsAt] = useState(`${initialDate}T09:00`);
+  const [professionalId, setProfessionalId] = useState(fixedProfessionalId ?? '');
+  const [date, setDate] = useState(initialDate >= todayISO() ? initialDate : todayISO());
+  const [slots, setSlots] = useState<Slot[] | null>(null);
+  const [slotsLoading, setSlotsLoading] = useState(false);
+  const [slotsError, setSlotsError] = useState('');
+  const [slot, setSlot] = useState<Slot | null>(null);
   const [force, setForce] = useState(false);
+  const [forceStartsAt, setForceStartsAt] = useState(`${initialDate}T09:00`);
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -552,36 +600,52 @@ function NewAppointmentModal({ services, professionals, initialDate, onClose, on
     return () => window.clearTimeout(id);
   }, [clientSearch]);
 
+  // Horários livres reais do dia (grade + bloqueios + conflitos).
+  useEffect(() => {
+    setSlot(null);
+    if (force || !serviceId || !professionalId || !date) { setSlots(null); return; }
+    let cancelled = false;
+    setSlotsLoading(true); setSlotsError('');
+    fetchAvailability(serviceId, professionalId, date)
+      .then((list) => { if (!cancelled) setSlots(list); })
+      .catch((e) => { if (!cancelled) { setSlots(null); setSlotsError(errMsg(e)); } })
+      .finally(() => { if (!cancelled) setSlotsLoading(false); });
+    return () => { cancelled = true; };
+  }, [force, serviceId, professionalId, date]);
+
   const service = services.find((s) => String(s.id) === serviceId);
   const anyHasInfo = professionals.some((p) => p.hasServiceInfo);
   const enabledPros = service && anyHasInfo
     ? professionals.filter((p) => p.services.some((l) => String(l.serviceId) === String(service.id)))
     : professionals;
+  const priceCents = slot?.priceCents ?? service?.priceCents ?? null;
 
   async function submit() {
     setError('');
     if (clientMode === 'existente' && !clientId) { setError('Escolha a cliente.'); return; }
     if (clientMode === 'nova' && newClient.name.trim().length < 2) { setError('Informe o nome da nova cliente.'); return; }
+    if (clientMode === 'nova' && newClient.phone.replace(/\D/g, '').length < 10) {
+      setError('Informe o WhatsApp da nova cliente com DDD.'); return;
+    }
     if (!serviceId) { setError('Escolha o serviço.'); return; }
     if (!professionalId) { setError('Escolha a profissional.'); return; }
-    if (!startsAt) { setError('Informe o dia e o horário.'); return; }
+    if (!force && !slot) { setError('Escolha um horário livre.'); return; }
+    if (force && !forceStartsAt) { setError('Informe o dia e o horário do encaixe.'); return; }
     setBusy(true);
     try {
-      let finalClientId: Id = clientId;
-      if (clientMode === 'nova') {
-        const created = await createAdminClient({
-          name: newClient.name.trim(),
-          whatsapp: newClient.phone.trim() || null,
-          phone: newClient.phone.trim() || null,
-        });
-        if (created.id === null) throw new Error('Cliente criada, mas o servidor não retornou o cadastro. Tente agendar escolhendo a cliente na lista.');
-        finalClientId = created.id;
-      }
       await createAdminAppointment({
-        clientId: finalClientId,
+        ...(clientMode === 'nova'
+          ? {
+              newClient: {
+                name: newClient.name.trim(),
+                whatsapp: newClient.phone.trim(),
+                ...(newClient.email.trim() ? { email: newClient.email.trim() } : {}),
+              },
+            }
+          : { clientId }),
         serviceId,
         professionalId,
-        startsAt: localInputToISO(startsAt),
+        startsAt: force ? localInputToISO(forceStartsAt) : slot!.startsAt,
         ...(notes.trim() ? { notes: notes.trim() } : {}),
         ...(force ? { force: true } : {}),
       });
@@ -592,37 +656,46 @@ function NewAppointmentModal({ services, professionals, initialDate, onClose, on
   }
 
   return (
-    <Modal wide title="Novo agendamento" onClose={onClose}>
+    <Modal wide title="Novo agendamento manual" onClose={onClose}>
       <form noValidate onSubmit={(e) => { e.preventDefault(); void submit(); }} className="flex flex-col gap-4">
+        <p className="text-muted text-sm">
+          Para cliente nova ou que não mexe com celular: você marca por ela aqui,
+          no horário livre de verdade da agenda.
+        </p>
         {error && <Notice kind="error">{error}</Notice>}
         <Tabs label="Cliente existente ou nova" value={clientMode} onChange={setClientMode} options={[
           { value: 'existente', label: 'Cliente cadastrada' },
-          { value: 'nova', label: 'Nova cliente rápida' },
+          { value: 'nova', label: 'Cliente nova' },
         ]} />
         {clientMode === 'existente' ? (
           <>
-            <SearchInput value={clientSearch} onChange={setClientSearch} label="Buscar cliente" />
+            <SearchInput value={clientSearch} onChange={setClientSearch} label="Buscar cliente por nome, WhatsApp ou e-mail" />
             <SelectField label="Cliente" required value={clientId} onChange={setClientId}
               options={[
                 { value: '', label: clients.length ? 'Escolha a cliente…' : 'Nenhuma cliente encontrada' },
                 ...clients.filter((c) => c.id !== null).map((c) => ({
                   value: String(c.id),
-                  label: `${c.name}${c.whatsapp || c.phone ? ` • ${maskPhone(c.whatsapp || c.phone)}` : ''}`,
+                  label: `${c.name}${c.whatsapp || c.phone ? ` • ${maskPhone(c.whatsapp || c.phone)}` : ''}${c.userId ? '' : ' • sem conta no app'}`,
                 })),
               ]} />
           </>
         ) : (
-          <div className="grid sm:grid-cols-2 gap-3">
-            <TextField label="Nome da cliente" required value={newClient.name}
-              onChange={(name) => setNewClient({ ...newClient, name })} />
-            <TextField label="WhatsApp" type="tel" inputMode="tel" value={newClient.phone}
-              onChange={(v) => setNewClient({ ...newClient, phone: maskPhone(v) })}
-              placeholder="(00) 00000-0000" />
-          </div>
+          <>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <TextField label="Nome da cliente" required value={newClient.name}
+                onChange={(name) => setNewClient({ ...newClient, name })} />
+              <TextField label="WhatsApp (com DDD)" type="tel" inputMode="tel" required value={newClient.phone}
+                onChange={(v) => setNewClient({ ...newClient, phone: maskPhone(v) })}
+                placeholder="(00) 00000-0000" />
+            </div>
+            <TextField label="E-mail (opcional)" type="email" inputMode="email" value={newClient.email}
+              onChange={(email) => setNewClient({ ...newClient, email })}
+              hint="Se ela se cadastrar no app depois com este mesmo e-mail, a conta dela herda este histórico automaticamente." />
+          </>
         )}
         <div className="grid sm:grid-cols-2 gap-3">
           <SelectField label="Serviço" required value={serviceId}
-            onChange={(v) => { setServiceId(v); setProfessionalId(''); }}
+            onChange={(v) => { setServiceId(v); if (!fixedProfessionalId) setProfessionalId(''); }}
             options={[
               { value: '', label: 'Escolha o serviço…' },
               ...services.filter((s) => s.isActive).map((s) => ({
@@ -630,20 +703,58 @@ function NewAppointmentModal({ services, professionals, initialDate, onClose, on
                 label: `${s.name} — ${s.priceCents === null ? 'valor a definir' : money(s.priceCents)}`,
               })),
             ]} />
-          <SelectField label="Profissional" required value={professionalId} onChange={setProfessionalId}
-            options={[
-              { value: '', label: serviceId && !enabledPros.length ? 'Nenhuma habilitada neste serviço' : 'Escolha a profissional…' },
-              ...enabledPros.filter((p) => p.isActive).map((p) => ({ value: String(p.id), label: p.name })),
-            ]} />
+          {fixedProfessionalId ? (
+            <div>
+              <p className="field-label">Profissional</p>
+              <p className="input-glass flex items-center">
+                {professionals.find((p) => String(p.id) === fixedProfessionalId)?.name ?? 'Você'}
+                <span className="text-muted text-sm">&nbsp;(sua agenda)</span>
+              </p>
+            </div>
+          ) : (
+            <SelectField label="Profissional" required value={professionalId} onChange={setProfessionalId}
+              options={[
+                { value: '', label: serviceId && !enabledPros.length ? 'Nenhuma habilitada neste serviço' : 'Escolha a profissional…' },
+                ...enabledPros.filter((p) => p.isActive).map((p) => ({ value: String(p.id), label: p.name })),
+              ]} />
+          )}
         </div>
-        <TextField label="Dia e horário" type="datetime-local" required value={startsAt} onChange={setStartsAt}
-          hint={service?.durationMinutes ? `Duração prevista: ${service.durationMinutes} min.` : undefined} />
-        <Toggle label="Encaixe (permitir mesmo se houver conflito de horário)" checked={force} onChange={setForce} />
+        {service && (
+          <p className="text-sm">
+            <span className="text-muted">Valor do atendimento: </span>
+            <strong className="text-gold">{priceCents === null ? 'a definir' : money(priceCents)}</strong>
+            {service.durationMinutes ? <span className="text-muted"> • duração prevista {service.durationMinutes} min</span> : null}
+          </p>
+        )}
+        <Toggle label="Encaixe (horário fora da grade; conflito com outro atendimento continua barrado)"
+          checked={force} onChange={setForce} />
+        {force ? (
+          <TextField label="Dia e horário do encaixe" type="datetime-local" required
+            value={forceStartsAt} onChange={setForceStartsAt} />
+        ) : (
+          <>
+            <TextField label="Dia" type="date" required value={date} onChange={setDate} />
+            {!serviceId || !professionalId ? (
+              <p className="text-muted text-sm">Escolha serviço e profissional para ver os horários livres do dia.</p>
+            ) : slotsLoading ? (
+              <Loading label="Buscando horários livres…" />
+            ) : slotsError ? (
+              <Notice kind="error">{slotsError}</Notice>
+            ) : slots && slots.length ? (
+              <div>
+                <p className="field-label">Horários livres</p>
+                <SlotGrid slots={slots} value={slot ? slotKey(slot) : ''} onSelect={setSlot} />
+              </div>
+            ) : (
+              <Notice kind="info">Nenhum horário livre neste dia para esta profissional. Tente outro dia ou use o encaixe.</Notice>
+            )}
+          </>
+        )}
         <TextField label="Observações (opcional)" rows={2} value={notes} onChange={setNotes} />
         <div className="flex flex-col-reverse sm:flex-row gap-3">
           <button type="button" className="btn-ghost flex-1" disabled={busy} onClick={onClose}>Cancelar</button>
           <button type="submit" className="btn-gold flex-1" disabled={busy}>
-            <Scissors size={18} aria-hidden /> {busy ? 'Agendando…' : 'Agendar'}
+            <Scissors size={18} aria-hidden /> {busy ? 'Agendando…' : 'Agendar manualmente'}
           </button>
         </div>
       </form>

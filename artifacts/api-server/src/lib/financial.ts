@@ -46,7 +46,7 @@ import {
   type FinancialKind,
   type PaymentMethod,
 } from '@workspace/db';
-import { and, eq, gte, inArray, lt, ne, or } from 'drizzle-orm';
+import { and, eq, gte, inArray, lt, ne, or, sql } from 'drizzle-orm';
 import type { DbExecutor } from './availability.js';
 import { dayKey, salonDayRange, todayKey } from './dates.js';
 import { badRequest } from './errors.js';
@@ -221,7 +221,7 @@ export interface CashPaymentRow {
  * compensatória de estorno SUBTRAI no tipo do lançamento original (a
  * compensatória tem o tipo oposto, por isso invertemos de volta).
  */
-export function cashEffect(row: CashPaymentRow): { kind: FinancialKind; cents: number } {
+export function cashEffect(row: Pick<CashPaymentRow, 'amountCents' | 'kind' | 'isReversal'>): { kind: FinancialKind; cents: number } {
   if (!row.isReversal) return { kind: row.kind, cents: row.amountCents };
   return {
     kind: row.kind === 'receita' ? 'despesa' : 'receita',
@@ -229,21 +229,44 @@ export function cashEffect(row: CashPaymentRow): { kind: FinancialKind; cents: n
   };
 }
 
-async function loadPayments(): Promise<CashPaymentRow[]> {
-  return db
+/**
+ * Caixa agregado NO BANCO (performance): antes o summary relia TODAS as
+ * baixas da história para somar em memória — custo crescia sem limite.
+ * Mesma semântica de cashEffect(): baixa normal soma no seu tipo; baixa
+ * compensatória de estorno subtrai no tipo ORIGINAL (a compensatória tem
+ * o tipo oposto). Saldo histórico = receitas − despesas de todas as baixas.
+ */
+async function cashTotals(period: ResolvedPeriod): Promise<{
+  receitasRecebidasCents: number;
+  despesasCents: number;
+  saldoCaixaCents: number;
+}> {
+  const amt = financialPaymentsTable.amountCents;
+  const kind = financialTransactionsTable.kind;
+  const reversal = financialTransactionsTable.isReversal;
+  const inPeriod = sql`${financialPaymentsTable.paidAt} >= ${period.start} AND ${financialPaymentsTable.paidAt} < ${period.end}`;
+  const [row] = await db
     .select({
-      amountCents: financialPaymentsTable.amountCents,
-      paymentMethod: financialPaymentsTable.paymentMethod,
-      paidAt: financialPaymentsTable.paidAt,
-      kind: financialTransactionsTable.kind,
-      category: financialTransactionsTable.category,
-      isReversal: financialTransactionsTable.isReversal,
+      receitas: sql<number>`coalesce(sum(case
+        when ${inPeriod} and ${kind} = 'receita' and not ${reversal} then ${amt}
+        when ${inPeriod} and ${kind} = 'despesa' and ${reversal} then -${amt}
+        else 0 end), 0)::int`,
+      despesas: sql<number>`coalesce(sum(case
+        when ${inPeriod} and ${kind} = 'despesa' and not ${reversal} then ${amt}
+        when ${inPeriod} and ${kind} = 'receita' and ${reversal} then -${amt}
+        else 0 end), 0)::int`,
+      saldo: sql<number>`coalesce(sum(case when ${kind} = 'receita' then ${amt} else -${amt} end), 0)::int`,
     })
     .from(financialPaymentsTable)
     .innerJoin(
       financialTransactionsTable,
       eq(financialPaymentsTable.transactionId, financialTransactionsTable.id),
     );
+  return {
+    receitasRecebidasCents: row?.receitas ?? 0,
+    despesasCents: row?.despesas ?? 0,
+    saldoCaixaCents: row?.saldo ?? 0,
+  };
 }
 
 /** Registra uma baixa (caixa). Usado por venda, sinal, manual, settle, estorno e comissões. */
@@ -282,7 +305,7 @@ export interface FinancialSummary {
 }
 
 export async function computeSummary(period: ResolvedPeriod): Promise<FinancialSummary> {
-  const [faturamentoRows, completedRows, payments, pendingRows, saleMovements, commissionRows] =
+  const [faturamentoRows, completedRows, cash, pendingRows, saleMovements, commissionRows] =
     await Promise.all([
       db
         .select({ amountCents: financialTransactionsTable.amountCents })
@@ -307,7 +330,7 @@ export async function computeSummary(period: ResolvedPeriod): Promise<FinancialS
             lt(appointmentsTable.completedAt, period.end),
           ),
         ),
-      loadPayments(),
+      cashTotals(period),
       db
         .select({
           kind: financialTransactionsTable.kind,
@@ -357,17 +380,7 @@ export async function computeSummary(period: ResolvedPeriod): Promise<FinancialS
   const faturamentoBrutoCents = faturamentoRows.reduce((sum, r) => sum + r.amountCents, 0);
   const descontosCents = completedRows.reduce((sum, r) => sum + r.discountCents, 0);
 
-  let receitasRecebidasCents = 0;
-  let despesasCents = 0;
-  let saldoCaixaCents = 0;
-  for (const payment of payments) {
-    const effect = cashEffect(payment);
-    saldoCaixaCents += effect.kind === 'receita' ? effect.cents : -effect.cents;
-    if (payment.paidAt >= period.start && payment.paidAt < period.end) {
-      if (effect.kind === 'receita') receitasRecebidasCents += effect.cents;
-      else despesasCents += effect.cents;
-    }
-  }
+  const { receitasRecebidasCents, despesasCents, saldoCaixaCents } = cash;
 
   let contasAReceberCents = 0;
   let contasAPagarCents = 0;

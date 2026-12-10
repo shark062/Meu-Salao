@@ -83,7 +83,7 @@ export default function AuthPage() {
       <div className="login-orbs" aria-hidden><span /><span /><span /><span /><span /></div>
       <div className="relative w-full max-w-md anim-rise">
         <header className="text-center mb-6">
-          <img src={salon.logoUrl || '/logo.png'} alt={`Logo de ${salonName}`}
+          <img src={salon.logoUrl || '/logo-small.webp'} alt={`Logo de ${salonName}`}
             className="mx-auto w-36 h-36 object-contain" style={{ filter: 'drop-shadow(0 6px 24px rgba(197,161,91,.35))' }} />
           <h1 className="mt-4 text-4xl font-bold gold-text" style={{ letterSpacing: '.14em' }}>{salonName.toUpperCase()}</h1>
           <p className="font-script text-2xl mt-1" style={{ color: 'var(--accent-ink)' }}>beleza &amp; elegância</p>

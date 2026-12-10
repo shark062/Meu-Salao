@@ -41,7 +41,7 @@ import {
   parseIdParam,
   parseQuery,
 } from '../lib/validation.js';
-import { authUser, requireAdmin } from '../middlewares/auth.js';
+import { authUser, requireAdmin, requireAdminOrProfessional } from '../middlewares/auth.js';
 
 export const clientsRouter = Router();
 
@@ -213,10 +213,19 @@ const listClientsQuery = paginationQuerySchema.extend({
 
 clientsRouter.get(
   '/admin/clients',
-  ...requireAdmin,
+  ...requireAdminOrProfessional,
   asyncHandler(async (req, res) => {
     const query = parseQuery(listClientsQuery, req);
     const conditions: SQL[] = [];
+    // Profissional busca só as clientes que ela já atendeu (p/ o
+    // agendamento manual) e recebe só o mínimo p/ identificar.
+    const scopedProfessionalId =
+      req.authUser?.role === 'professional' ? req.linkedProfessional?.id : undefined;
+    if (scopedProfessionalId !== undefined) {
+      conditions.push(
+        sql`exists (select 1 from appointments a where a.client_id = ${clientsTable.id} and a.professional_id = ${scopedProfessionalId})`,
+      );
+    }
     if (query.active !== 'all') {
       conditions.push(eq(clientsTable.isActive, query.active === 'true'));
     }
@@ -253,7 +262,20 @@ clientsRouter.get(
       .limit(query.pageSize)
       .offset((query.page - 1) * query.pageSize);
     setPaginationHeaders(res, totalRow?.total ?? 0, query.page, query.pageSize);
-    res.json(rows.map(serializeClient));
+    res.json(
+      scopedProfessionalId !== undefined
+        ? rows.map((client) => ({
+            id: client.id,
+            userId: client.userId,
+            hasAccount: client.userId != null,
+            name: client.name,
+            phone: client.phone,
+            whatsapp: client.whatsapp,
+            email: client.email,
+            isActive: client.isActive,
+          }))
+        : rows.map(serializeClient),
+    );
   }),
 );
 

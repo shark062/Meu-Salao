@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Crown, Users } from 'lucide-react';
 import {
-  fetchProfessionalReport, fetchProfessionalsReport,
+  fetchMyProfessional, fetchProfessionalReport, fetchProfessionalsReport,
   type Id, type ProfessionalReportItem, type ProfessionalReportSummary,
 } from '../lib/api';
 import { money } from '../lib/format';
@@ -9,7 +9,7 @@ import { DonutChart } from '../components/PieChart';
 import {
   PeriodSelector, periodKey, periodParams, usePeriodState, type PeriodState,
 } from '../components/PeriodSelector';
-import { EmptyState, ErrorBox, GlassCard, Loading, useFetch } from '../components/ui';
+import { EmptyState, ErrorBox, GlassCard, Loading, PageTitle, useFetch } from '../components/ui';
 
 /**
  * Relatório por profissional (Fase 8, somente admin — a rota nem é oferecida
@@ -267,6 +267,23 @@ export function ProfessionalReportDetail({ professionalId }: { professionalId: I
           </div>
         </>
       )}
+    </div>
+  );
+}
+
+/** Relatório da própria profissional logada (escopo dela, sem comparativo). */
+export function MyProfessionalReportPage() {
+  const me = useFetch(() => fetchMyProfessional());
+  return (
+    <div className="anim-rise">
+      <PageTitle title="Meu relatório"
+        subtitle="Seus atendimentos, clientes e comissões no período." />
+      {me.loading ? <Loading label="Carregando seu relatório…" />
+        : me.error || !me.data ? (
+          <ErrorBox message={me.error || 'Não foi possível carregar seu cadastro.'} onRetry={me.reload} />
+        ) : (
+          <ProfessionalReportDetail professionalId={me.data.id} />
+        )}
     </div>
   );
 }

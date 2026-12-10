@@ -9,6 +9,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { rateLimit } from 'express-rate-limit';
 import helmet from 'helmet';
 import { ZodError } from 'zod';
+import { gzipJson } from './lib/compress.js';
 import { ApiError, safeErrorMessage } from './lib/errors.js';
 import { adminRouter } from './routes/admin.js';
 import { automationsRouter } from './routes/automations.js';
@@ -22,7 +23,7 @@ import { professionalsRouter } from './routes/professionals.js';
 import { servicesAdminRouter } from './routes/services-admin.js';
 import { authRouter } from './routes/auth.js';
 import { healthRouter } from './routes/health.js';
-import { requireAdmin } from './middlewares/auth.js';
+import { adminAreaGuard, requireAdmin, requireAuth } from './middlewares/auth.js';
 import { meRouter } from './routes/me.js';
 import { salonRouter } from './routes/salon.js';
 import { backupRouter } from './routes/backup.js';
@@ -33,6 +34,7 @@ import { consentsRouter } from './routes/consents.js';
 import { galleryRouter } from './routes/gallery.js';
 import { reviewsRouter } from './routes/reviews.js';
 import { packagesRouter } from './routes/packages.js';
+import { modulesRouter } from './routes/modules.js';
 
 export function createApp() {
   const app = express();
@@ -90,6 +92,9 @@ export function createApp() {
 
   // (parsers registrados mais abaixo, depois do rate limit)
 
+  // Compressão gzip de JSON/texto (listas e agregados grandes no fio).
+  app.use(gzipJson);
+
   // Respostas da API carregam dado pessoal/financeiro: nunca cachear.
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -113,6 +118,10 @@ export function createApp() {
   // cliente não autenticado não custar parse/memória (anti-DoS).
   app.use('/api/admin/backup/restore', ...requireAdmin, express.json({ limit: '64mb' }));
   app.use(express.json({ limit: '2mb' }));
+  // Trava global da área admin: cliente comum = 403 em qualquer
+  // /api/admin/* (mesmo rota futura sem requireAdmin); profissional só
+  // na allowlist do escopo dela. Ver middlewares/auth.ts.
+  app.use('/api/admin', requireAuth, adminAreaGuard);
   app.use('/api', healthRouter);
   app.use('/api/auth', authRouter);
   // Fase 8 complementar: importação de contatos antes do cadastro de
@@ -142,6 +151,8 @@ export function createApp() {
   // Fase 8: LGPD (exportação/exclusão da própria conta) + backup admin.
   app.use('/api', privacyRouter);
   app.use('/api', backupRouter);
+  // Módulos faturamento/despesas/segurança/vitrine (frente B).
+  app.use('/api', modulesRouter);
   app.use('/api', reportsRouter);
   app.use('/api', meRouter);
   app.use('/api', adminRouter);

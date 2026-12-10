@@ -12,6 +12,8 @@ export interface User {
   whatsapp?: string | null;
   birthDate?: string | null;
   avatarUrl?: string | null;
+  /** Senha temporária criada pelo admin: trocar no primeiro login. */
+  mustChangePassword?: boolean;
   createdAt?: string;
 }
 export interface SalonSettings {
@@ -54,13 +56,33 @@ export function getToken(): string | null {
   try { return localStorage.getItem(TOKEN_KEY); } catch { return null; }
 }
 export function setToken(token: string | null): void {
+  clearApiCache(); // troca de conta: nada da sessão anterior pode vazar
   try {
     if (token) localStorage.setItem(TOKEN_KEY, token);
     else localStorage.removeItem(TOKEN_KEY);
   } catch { /* armazenamento indisponível */ }
 }
 
-export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
+/* ---------- performance: deduplicação + cache curto de catálogo ----------
+   - GETs idênticos simultâneos compartilham UMA chamada (telas que montam
+     juntas / StrictMode / polling sobreposto não duplicam rede).
+   - Cache em memória SÓ para catálogo quase-estático (serviços,
+     profissionais, settings do salão, termos), TTL curto. Dado operacional
+     (agenda, financeiro, notificações, dashboard) NUNCA é cacheado: tela
+     sempre mostra o estado atual do servidor.
+   - Qualquer mutação (POST/PATCH/PUT/DELETE) invalida o cache inteiro:
+     salvou serviço/profissional/settings, a próxima leitura vem da rede. */
+const CACHEABLE_GET = /^\/api\/(services|professionals|salon\/settings|terms|admin\/(services|professionals|financial\/categories))(\?|$)/;
+const CACHE_TTL_MS = 60_000;
+const responseCache = new Map<string, { at: number; data: unknown }>();
+const inFlight = new Map<string, Promise<unknown>>();
+
+export function clearApiCache(): void {
+  responseCache.clear();
+  inFlight.clear();
+}
+
+async function apiRaw<T>(path: string, options: { method?: string; body?: unknown }): Promise<T> {
   const token = getToken();
   let res: Response;
   try {
@@ -81,6 +103,33 @@ export async function api<T>(path: string, options: { method?: string; body?: un
     throw new ApiError(typeof msg === 'string' && msg ? msg : 'Algo não saiu como esperado. Tente novamente.', res.status);
   }
   return data as T;
+}
+
+export async function api<T>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase();
+  if (method !== 'GET') {
+    const result = await apiRaw<T>(path, options);
+    clearApiCache();
+    return result;
+  }
+  const key = `${getToken() ?? ''}\n${path}`;
+  if (CACHEABLE_GET.test(path)) {
+    const hit = responseCache.get(key);
+    if (hit && Date.now() - hit.at < CACHE_TTL_MS) {
+      // Clone: quem recebe não pode mutar o objeto guardado no cache.
+      return structuredClone(hit.data) as T;
+    }
+  }
+  const pending = inFlight.get(key);
+  if (pending) return pending as Promise<T>;
+  const promise = apiRaw<unknown>(path, options)
+    .then((data) => {
+      if (CACHEABLE_GET.test(path)) responseCache.set(key, { at: Date.now(), data });
+      return data;
+    })
+    .finally(() => { inFlight.delete(key); });
+  inFlight.set(key, promise);
+  return promise as Promise<T>;
 }
 
 /** Aceita lista pura ou embrulhada ({items}/{data}/{services}...). */
@@ -132,6 +181,10 @@ export interface ProfessionalFull extends Professional {
   /** Serviços habilitados (vazio = backend não informou; não assumir "nenhum"). */
   services: ProfessionalServiceLink[];
   hasServiceInfo: boolean;
+  /** Conta de acesso criada/vinculada pelo admin (sem conta = sem área administrativa). */
+  userId?: Id | null;
+  hasAccount?: boolean;
+  account?: { id: Id; email: string; mustChangePassword?: boolean } | null;
 }
 
 export interface ServiceFull extends Service {
@@ -380,6 +433,15 @@ export function normalizeProfessional(data: unknown): ProfessionalFull {
     notes: str(p, 'notes') || null,
     services: normalizeServiceLinks(rawServices),
     hasServiceInfo: Array.isArray(rawServices) && rawServices.length > 0,
+    userId: (p['userId'] as Id | null) ?? null,
+    hasAccount: p['hasAccount'] === true || p['userId'] != null,
+    account: p['account'] && typeof p['account'] === 'object'
+      ? {
+          id: (rec(p['account'])['id'] as Id) ?? '',
+          email: str(rec(p['account']), 'email'),
+          mustChangePassword: rec(p['account'])['mustChangePassword'] === true,
+        }
+      : null,
   };
 }
 
@@ -669,6 +731,54 @@ export async function createAdminProfessional(body: Record<string, unknown>): Pr
 
 export async function patchAdminProfessional(id: Id, body: Record<string, unknown>): Promise<ProfessionalFull> {
   return normalizeProfessional(await api(`/api/admin/professionals/${encodeURIComponent(String(id))}`, { method: 'PATCH', body }));
+}
+
+export interface ProfessionalAccountResult {
+  account: { id: Id; email: string; mustChangePassword?: boolean };
+  /** Senha temporária: aparece uma única vez, p/ o admin repassar. */
+  temporaryPassword: string | null;
+  linkedExistingAccount: boolean;
+}
+
+export async function createProfessionalAccount(
+  professionalId: Id, email: string,
+): Promise<ProfessionalAccountResult> {
+  return api(`/api/admin/professionals/${encodeURIComponent(String(professionalId))}/account`, {
+    method: 'POST', body: { email },
+  });
+}
+
+export async function resetProfessionalAccountPassword(
+  professionalId: Id,
+): Promise<{ temporaryPassword: string }> {
+  return api(
+    `/api/admin/professionals/${encodeURIComponent(String(professionalId))}/account/reset-password`,
+    { method: 'POST' },
+  );
+}
+
+export async function deactivateProfessionalAccount(professionalId: Id): Promise<void> {
+  await api(`/api/admin/professionals/${encodeURIComponent(String(professionalId))}/account`, {
+    method: 'DELETE',
+  });
+}
+
+export interface MyProfessional {
+  id: Id;
+  name: string;
+  photoUrl: string | null;
+  services: ServiceFull[];
+}
+
+/** Cadastro da profissional logada (403 p/ cliente/sem vínculo). */
+export async function fetchMyProfessional(): Promise<MyProfessional> {
+  const data = rec(await api('/api/me/professional'));
+  return {
+    id: (data['id'] as Id) ?? '',
+    name: str(data, 'name'),
+    photoUrl: str(data, 'photoUrl') || null,
+    services: asList(data['services']).map(normalizeService),
+  };
 }
 
 export async function deleteAdminProfessional(id: Id): Promise<void> {
@@ -1809,7 +1919,14 @@ export async function deletePromotion(id: Id): Promise<void> {
 export interface Raffle {
   id: Id; title: string; description: string; prize: string; imageUrl: string;
   startsAt: string; endsAt: string; drawAt: string; status: string; isActive: boolean;
-  entriesCount: number | null; maxEntriesPerClient: number | null;
+  entriesCount: number | null; entriesOpen: boolean;
+  /** true: worker apura sozinho em drawAt; false: só disparo manual. */
+  autoDraw: boolean;
+  drawMode: string;
+  eligibleCount: number | null;
+  excludedPreviousWinners: number | null;
+  cycleReset: boolean;
+  noRepeatRule: string;
   winnerName: string; winnerClientId: Id | null; drawnAt: string;
   seed: string; hash: string; snapshotSummary: string; rules: string;
   raw: AnyRecord;
@@ -1817,8 +1934,13 @@ export interface Raffle {
 
 function auditFields(r: AnyRecord): { seed: string; hash: string; snapshotSummary: string } {
   const draw = rec(r['draw'] ?? r['result'] ?? r['audit']);
-  const snapshot = r['snapshot'] ?? draw['snapshot'];
-  const snapshotSummary = typeof snapshot === 'string' ? snapshot
+  const snapshot = r['participantsSnapshot'] ?? draw['participantsSnapshot']
+    ?? r['snapshot'] ?? draw['snapshot'];
+  const snapshotSummary = Array.isArray(snapshot)
+    ? (snapshot.length
+      ? `${snapshot.length} participante(s) elegível(is) no snapshot congelado`
+      : '')
+    : typeof snapshot === 'string' ? snapshot
     : snapshot && typeof snapshot === 'object'
       ? Object.entries(snapshot as AnyRecord)
           .filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v))
@@ -1826,15 +1948,18 @@ function auditFields(r: AnyRecord): { seed: string; hash: string; snapshotSummar
       : str(r, 'snapshotSummary') || str(draw, 'snapshotSummary');
   return {
     seed: str(r, 'seed', 'drawSeed') || str(draw, 'seed', 'drawSeed'),
-    hash: str(r, 'hash', 'snapshotHash', 'drawHash') || str(draw, 'hash', 'snapshotHash', 'drawHash'),
+    hash: str(r, 'hash', 'participantsHash', 'snapshotHash', 'drawHash')
+      || str(draw, 'hash', 'participantsHash', 'snapshotHash', 'drawHash'),
     snapshotSummary,
   };
 }
 
 export function normalizeRaffle(data: unknown): Raffle {
   const r = unwrap(data, 'raffle');
-  const winner = rec(r['winner'] ?? r['winnerClient']);
+  const draw = rec(r['draw']);
+  const winner = rec(r['winner'] ?? r['winnerClient'] ?? draw['winner']);
   const audit = auditFields(r);
+  const status = str(r, 'status');
   return {
     id: (r['id'] as Id) ?? '',
     title: str(r, 'title', 'name'),
@@ -1844,15 +1969,21 @@ export function normalizeRaffle(data: unknown): Raffle {
     startsAt: str(r, 'startsAt', 'validFrom', 'startAt'),
     endsAt: str(r, 'endsAt', 'validUntil', 'endAt', 'entriesCloseAt'),
     drawAt: str(r, 'drawAt', 'drawDate', 'resultAt'),
-    status: str(r, 'status'),
-    isActive: r['isActive'] !== false && r['active'] !== false,
+    status,
+    isActive: status ? status === 'ativa' : r['isActive'] !== false,
     entriesCount: num(r['entriesCount'] ?? r['participantsCount'] ?? r['totalEntries']),
-    maxEntriesPerClient: num(r['maxEntriesPerClient'] ?? r['entriesPerClient'] ?? r['limitPerClient']),
-    winnerName: str(r, 'winnerName') || str(winner, 'name', 'clientName'),
+    entriesOpen: r['entriesOpen'] === true,
+    autoDraw: r['autoDraw'] !== false,
+    drawMode: str(r, 'drawMode') || str(draw, 'drawMode'),
+    eligibleCount: num(r['eligibleCount'] ?? draw['eligibleCount']),
+    excludedPreviousWinners: num(r['excludedPreviousWinners'] ?? draw['excludedPreviousWinners']),
+    cycleReset: r['cycleReset'] === true || draw['cycleReset'] === true,
+    noRepeatRule: str(r, 'noRepeatRule') || str(draw, 'noRepeatRule'),
+    winnerName: str(r, 'winnerName', 'winnerClientName') || str(winner, 'name', 'clientName'),
     winnerClientId: (r['winnerClientId'] as Id) ?? (winner['clientId'] as Id) ?? (winner['id'] as Id) ?? null,
     drawnAt: str(r, 'drawnAt', 'drawCompletedAt'),
     seed: audit.seed, hash: audit.hash, snapshotSummary: audit.snapshotSummary,
-    rules: str(r, 'rules', 'regulation', 'legalNotice'),
+    rules: str(r, 'rules', 'regulation'),
     raw: r,
   };
 }
@@ -1863,18 +1994,38 @@ export async function fetchRaffles(all = false): Promise<Raffle[]> {
 
 export interface RaffleInput {
   title: string; description: string; prize: string; imageUrl: string;
-  startsAt: string | null; endsAt: string | null; drawAt: string | null; isActive: boolean;
-  maxEntriesPerClient: number | null; rules: string;
+  startsAt: string | null; endsAt: string | null; drawAt: string | null;
+  /** Status do backend: rascunho | ativa | encerrada. */
+  status: string;
+  autoDraw: boolean;
+  rules: string;
+}
+
+/** Contrato do backend (name/status/autoDraw) — sem isso o cadastro falhava. */
+function rafflePayload(body: RaffleInput): Record<string, unknown> {
+  return {
+    name: body.title,
+    description: body.description || null,
+    prize: body.prize || null,
+    imageUrl: body.imageUrl || null,
+    rules: body.rules || null,
+    startsAt: body.startsAt,
+    endsAt: body.endsAt,
+    drawAt: body.drawAt,
+    status: body.status,
+    autoDraw: body.autoDraw,
+  };
 }
 
 export async function createRaffle(body: RaffleInput): Promise<Raffle> {
-  return normalizeRaffle(await api('/api/admin/raffles', { method: 'POST', body }));
+  return normalizeRaffle(await api('/api/admin/raffles', { method: 'POST', body: rafflePayload(body) }));
 }
 
 export async function updateRaffle(id: Id, body: RaffleInput): Promise<Raffle> {
-  return normalizeRaffle(await api(`/api/admin/raffles/${encodeURIComponent(String(id))}`, { method: 'PUT', body }));
+  return normalizeRaffle(await api(`/api/admin/raffles/${encodeURIComponent(String(id))}`, { method: 'PUT', body: rafflePayload(body) }));
 }
 
+/** DELETE no backend CANCELA o sorteio (histórico preservado). */
 export async function deleteRaffle(id: Id): Promise<void> {
   await api(`/api/admin/raffles/${encodeURIComponent(String(id))}`, { method: 'DELETE' });
 }
@@ -1889,7 +2040,9 @@ export async function leaveRaffle(id: Id): Promise<void> {
 
 export interface RaffleEntry {
   id: Id; raffleId: Id | null; clientId: Id | null; clientName: string;
-  ticket: string; createdAt: string; raw: AnyRecord;
+  ticket: string; createdAt: string;
+  isWinner: boolean; hasWonBefore: boolean; eligible: boolean;
+  raw: AnyRecord;
 }
 
 export function normalizeRaffleEntry(data: unknown): RaffleEntry {
@@ -1903,6 +2056,9 @@ export function normalizeRaffleEntry(data: unknown): RaffleEntry {
     clientName: str(e, 'clientName', 'name') || str(client, 'name'),
     ticket: str(e, 'ticketNumber', 'ticket', 'number', 'code'),
     createdAt: str(e, 'createdAt', 'enteredAt'),
+    isWinner: e['isWinner'] === true,
+    hasWonBefore: e['hasWonBefore'] === true,
+    eligible: e['eligible'] !== false,
     raw: e,
   };
 }
@@ -1918,10 +2074,46 @@ export async function fetchRaffleEntries(id: Id): Promise<RaffleEntry[]> {
 export async function drawRaffle(id: Id): Promise<Raffle> {
   const data = await api<unknown>(`/api/admin/raffles/${encodeURIComponent(String(id))}/draw`, { method: 'POST', body: {} });
   const r = rec(data);
-  // A resposta pode trazer {raffle, winner, seed, hash...}: mescla para auditar.
+  // A resposta traz o sorteio + bloco draw (seed/hash/elegíveis): mescla p/ auditar.
   const merged: AnyRecord = { ...rec(r['raffle']), ...r };
   delete merged['raffle'];
   return normalizeRaffle(Object.keys(merged).length ? merged : data);
+}
+
+export interface RaffleWinnerHistoryItem {
+  raffleId: Id;
+  name: string;
+  prize: string;
+  winnerClientId: Id | null;
+  winnerClientName: string;
+  drawnAt: string;
+  drawMode: string;
+  eligibleCount: number | null;
+  excludedPreviousWinners: number | null;
+  cycleReset: boolean;
+}
+
+export async function fetchRaffleWinners(): Promise<{
+  noRepeatRule: string;
+  items: RaffleWinnerHistoryItem[];
+}> {
+  const data = rec(await api('/api/admin/raffles/winners'));
+  const items = (Array.isArray(data['items']) ? data['items'] : []).map((raw) => {
+    const r = rec(raw);
+    return {
+      raffleId: (r['raffleId'] as Id) ?? '',
+      name: str(r, 'name', 'title'),
+      prize: str(r, 'prize'),
+      winnerClientId: (r['winnerClientId'] as Id) ?? null,
+      winnerClientName: str(r, 'winnerClientName', 'winnerName'),
+      drawnAt: str(r, 'drawnAt'),
+      drawMode: str(r, 'drawMode'),
+      eligibleCount: num(r['eligibleCount']),
+      excludedPreviousWinners: num(r['excludedPreviousWinners']),
+      cycleReset: r['cycleReset'] === true,
+    };
+  });
+  return { noRepeatRule: str(data, 'noRepeatRule'), items };
 }
 
 /* ---------- aprovações de desconto especial (admin) ---------- */
@@ -2500,7 +2692,7 @@ function normalizeGalleryItem(raw: unknown): GalleryItem {
   };
 }
 
-export async function fetchGallery(params: { serviceId?: Id; professionalId?: Id; sort?: string }): Promise<GalleryItem[]> {
+export async function fetchGallery(params: { serviceId?: Id; professionalId?: Id; sort?: string; limit?: number; offset?: number }): Promise<GalleryItem[]> {
   const data = await api(`/api/gallery${qs({ ...params })}`);
   return asList(rec(data)['items'] ?? data).map(normalizeGalleryItem);
 }

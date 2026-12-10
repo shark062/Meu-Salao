@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { CalendarPlus, Camera, Check, EyeOff, Heart, ImagePlus, Trash2 } from 'lucide-react';
 import {
   createGalleryItem, fetchAdminClients, fetchAdminGallery, fetchGallery,
@@ -37,14 +37,40 @@ export function GalleryPage({ navigate }: { navigate: Navigate }) {
     const [services, professionals] = await Promise.all([fetchServices(), fetchProfessionals()]);
     return { services: services.filter((s) => s.isActive), professionals: professionals.filter((p) => p.isActive) };
   });
+  // Paginação do feed (foto é base64: 30 por página + "ver mais").
+  // Em "mais curtidas" mantém a janela ampla do servidor p/ ordenar direito.
+  const PAGE = 30;
   const feed = useFetch(
     () => fetchGallery({
       serviceId: serviceId || undefined,
       professionalId: professionalId || undefined,
       sort,
+      ...(sort === 'recent' ? { limit: PAGE } : {}),
     }),
     [serviceId, professionalId, sort],
   );
+  const [extra, setExtra] = useState<GalleryItem[]>([]);
+  const [mayHaveMore, setMayHaveMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  useEffect(() => { setExtra([]); setMayHaveMore(false); }, [serviceId, professionalId, sort]);
+  useEffect(() => {
+    setMayHaveMore(sort === 'recent' && (feed.data?.length ?? 0) >= PAGE);
+  }, [feed.data, sort]);
+  const feedItems = [...(feed.data ?? []), ...extra];
+  async function loadMore() {
+    if (loadingMore) return;
+    setLoadingMore(true);
+    try {
+      const next = await fetchGallery({
+        serviceId: serviceId || undefined,
+        professionalId: professionalId || undefined,
+        sort, limit: PAGE, offset: feedItems.length,
+      });
+      const known = new Set(feedItems.map((i) => String(i.id)));
+      setExtra((prev) => [...prev, ...next.filter((i) => !known.has(String(i.id)))]);
+      setMayHaveMore(next.length >= PAGE);
+    } catch (e) { setError(errMsg(e)); } finally { setLoadingMore(false); }
+  }
   const moderation = useFetch(
     async () => (isAdmin ? fetchAdminGallery(modStatus) : [] as GalleryItem[]),
     [isAdmin, modStatus],
@@ -190,10 +216,18 @@ export function GalleryPage({ navigate }: { navigate: Navigate }) {
 
       {feed.loading ? <Loading label="Carregando galeria…" />
         : feed.error ? <ErrorBox message={feed.error} onRetry={feed.reload} />
-        : feed.data && feed.data.length ? (
-          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-            {feed.data.map((item) => card(item))}
-          </div>
+        : feedItems.length ? (
+          <>
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              {feedItems.map((item) => card(item))}
+            </div>
+            {mayHaveMore && (
+              <button type="button" className="btn-ghost mx-auto" disabled={loadingMore}
+                onClick={() => void loadMore()}>
+                {loadingMore ? 'Carregando…' : 'Ver mais trabalhos'}
+              </button>
+            )}
+          </>
         ) : (
           <EmptyState title="Galeria ainda vazia"
             text="Os trabalhos aprovados da equipe aparecerão aqui. Volte em breve para se inspirar!" />

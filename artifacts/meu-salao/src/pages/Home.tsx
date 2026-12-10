@@ -82,7 +82,8 @@ export function ClientHome({ navigate }: { navigate: Navigate }) {
     };
   });
   const pros = useFetch(async () => asList<Professional>(await api('/api/professionals')));
-  const notifs = useFetch(async () => asList<AnyRecord>(await api('/api/me/notifications')));
+  // Só as 3 exibidas (antes baixava até 100 para mostrar 3).
+  const notifs = useFetch(async () => asList<AnyRecord>(await api('/api/me/notifications?limit=3')));
 
   return (
     <div className="flex flex-col gap-6 anim-rise">

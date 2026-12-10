@@ -615,6 +615,69 @@ async function chooseClientChannel(
   return null;
 }
 
+export interface QueuedClientMessage {
+  queued: boolean;
+  channel: 'whatsapp' | 'email' | null;
+  messageId: number | null;
+  /** Por que não enfileirou (consentimento/preferência/contato/dedupe). */
+  reason: string | null;
+}
+
+/**
+ * Enfileira UMA mensagem externa promocional (WhatsApp ou e-mail) para a
+ * cliente, só com consentimento de marketing vigente + preferência
+ * promocional do canal ligada + contato válido. Sem isso, nada é
+ * enfileirado nem simulado — o motivo volta para quem chamou registrar.
+ * Sem credencial do canal, a fila fica `aguardando_configuracao` pelo
+ * worker (nunca "enviada"). Dedupe por `dedupeKey` (idempotente).
+ */
+export async function queueClientPromotionalMessage(
+  executor: DbExecutor,
+  client: typeof clientsTable.$inferSelect,
+  input: {
+    body: string;
+    subject: string;
+    dedupeKey: string;
+    payload?: Record<string, unknown>;
+  },
+): Promise<QueuedClientMessage> {
+  const consent = await marketingConsentMap([client.id], executor);
+  if (!consent.get(client.id)) {
+    return { queued: false, channel: null, messageId: null, reason: 'sem_consentimento_marketing' };
+  }
+  const prefs =
+    client.userId != null
+      ? await getNotificationPreferences(executor, client.userId)
+      : normalizeNotificationPreferences({});
+  if (!prefs.promotional.enabled) {
+    return { queued: false, channel: null, messageId: null, reason: 'preferencia_promocional_desligada' };
+  }
+  const choice = await chooseClientChannel(executor, client, prefs, 'promocional');
+  if (!choice || choice.channel === 'push') {
+    return { queued: false, channel: null, messageId: null, reason: 'sem_whatsapp_ou_email_valido' };
+  }
+  const inserted = await executor
+    .insert(messageQueueTable)
+    .values({
+      channel: choice.channel,
+      recipient: choice.recipient,
+      templateKey: null,
+      subject: input.subject,
+      category: 'promocional',
+      payload: { clientId: client.id, ...(input.payload ?? {}) },
+      body: input.body,
+      status: 'pendente',
+      dedupeKey: input.dedupeKey,
+      clientId: client.id,
+    })
+    .onConflictDoNothing({ target: messageQueueTable.dedupeKey })
+    .returning({ id: messageQueueTable.id });
+  if (inserted.length === 0) {
+    return { queued: false, channel: choice.channel, messageId: null, reason: 'ja_enfileirada' };
+  }
+  return { queued: true, channel: choice.channel, messageId: inserted[0]!.id, reason: null };
+}
+
 /** Cancela lembretes ainda não enviados do agendamento (só lembretes). */
 export async function cancelAppointmentReminders(
   executor: DbExecutor,
@@ -1442,6 +1505,11 @@ async function workerTick(): Promise<void> {
       await purgeOldReadNotifications(now);
       workerState.lastBirthdaySweepDate = today;
     }
+    // Sorteios automáticos vencidos (draw_at) antes da fila, para o aviso
+    // da ganhadora enfileirado neste tick já poder ser processado.
+    // Import dinâmico: raffle-draw usa helpers daqui (evita ciclo).
+    const { runDueRaffleDraws } = await import('./raffle-draw.js');
+    await runDueRaffleDraws(now);
     await processMessageQueueOnce(now);
     workerState.lastRunAt = now;
     workerState.lastError = null;

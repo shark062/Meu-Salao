@@ -10,7 +10,7 @@ import {
   sessionsTable,
   usersTable,
 } from '@workspace/db';
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm';
 import {
   hashPassword,
   isAuthConfigured,
@@ -116,6 +116,7 @@ authRouter.post(
 
     const passwordHash = await hashPassword(body.password);
     let user;
+    let linkedClientId: number | null = null;
     try {
       user = await db.transaction(async (tx) => {
         const [created] = await tx
@@ -124,6 +125,8 @@ authRouter.post(
             name: body.name,
             email: body.email,
             passwordHash,
+            // Cadastro público nasce SEMPRE cliente; nenhum campo do
+            // corpo (role etc.) muda isso — promoção é só pelo admin.
             role: 'client',
             phone: body.phone ?? null,
             whatsapp: body.whatsapp ?? null,
@@ -131,14 +134,48 @@ authRouter.post(
           })
           .returning();
         if (!created) throw new Error('insert users sem retorno');
-        await tx.insert(clientsTable).values({
-          userId: created.id,
-          name: body.name,
-          email: body.email,
-          phone: body.phone ?? null,
-          whatsapp: body.whatsapp ?? null,
-          birthDate: body.birthDate ?? null,
-        });
+        // Vínculo com cadastro manual pré-existente (agendamento manual
+        // do admin / importação): só pelo e-mail EXATO do cadastro,
+        // somente cliente ainda sem conta e somente se houver UMA
+        // candidata — ambiguidade não vincula nada (não vaza histórico
+        // para terceiros). Telefone sozinho nunca vincula: não é
+        // credencial verificada. O histórico (agendamentos etc.) fica
+        // na mesma linha de clients, agora ligada à conta nova.
+        const candidates = await tx
+          .select()
+          .from(clientsTable)
+          .where(
+            and(
+              isNull(clientsTable.userId),
+              sql`lower(${clientsTable.email}) = ${body.email}`,
+            ),
+          )
+          .orderBy(asc(clientsTable.id))
+          .limit(2);
+        const existing = candidates.length === 1 ? candidates[0] : undefined;
+        if (existing) {
+          linkedClientId = existing.id;
+          await tx
+            .update(clientsTable)
+            .set({
+              userId: created.id,
+              email: body.email,
+              // Completa o que falta sem apagar o que o salão já tinha.
+              phone: existing.phone ?? body.phone ?? null,
+              whatsapp: existing.whatsapp ?? body.whatsapp ?? null,
+              birthDate: existing.birthDate ?? body.birthDate ?? null,
+            })
+            .where(and(eq(clientsTable.id, existing.id), isNull(clientsTable.userId)));
+        } else {
+          await tx.insert(clientsTable).values({
+            userId: created.id,
+            name: body.name,
+            email: body.email,
+            phone: body.phone ?? null,
+            whatsapp: body.whatsapp ?? null,
+            birthDate: body.birthDate ?? null,
+          });
+        }
         return created;
       });
     } catch (err) {
@@ -152,6 +189,7 @@ authRouter.post(
       action: 'auth.register',
       entity: 'users',
       entityId: user.id,
+      metadata: linkedClientId ? { linkedClientId } : undefined,
       ip: clientIp(req),
     });
     res.status(201).json({ token, user: publicUser(user) });
@@ -179,8 +217,29 @@ authRouter.post(
       body.password,
       user?.passwordHash ?? (await dummyHash()),
     );
-    if (!user || !passwordOk) throw unauthorized('E-mail ou senha incorretos.');
-    if (!user.isActive) throw forbidden('Conta inativa. Fale com o salão.');
+    if (!user || !passwordOk) {
+      // Tentativa falha registrada p/ a tela de Segurança (admin).
+      await logAudit({
+        userId: user?.id ?? null,
+        action: 'auth.login_failed',
+        entity: 'users',
+        entityId: user?.id ?? null,
+        metadata: { email: body.email, reason: user ? 'senha_incorreta' : 'email_nao_cadastrado' },
+        ip: clientIp(req),
+      });
+      throw unauthorized('E-mail ou senha incorretos.');
+    }
+    if (!user.isActive) {
+      await logAudit({
+        userId: user.id,
+        action: 'auth.login_failed',
+        entity: 'users',
+        entityId: user.id,
+        metadata: { email: body.email, reason: 'conta_inativa' },
+        ip: clientIp(req),
+      });
+      throw forbidden('Conta inativa. Fale com o salão.');
+    }
 
     const token = await createSession(req, user);
     await logAudit({
@@ -275,11 +334,22 @@ authRouter.post(
       .limit(1);
     if (!user) throw unauthorized();
     if (!(await verifyPassword(body.currentPassword, user.passwordHash))) {
+      await logAudit({
+        userId: me.id,
+        action: 'auth.change_password_failed',
+        entity: 'users',
+        entityId: me.id,
+        ip: clientIp(req),
+      });
       throw badRequest('Senha atual incorreta.');
     }
     await db
       .update(usersTable)
-      .set({ passwordHash: await hashPassword(body.newPassword) })
+      .set({
+        passwordHash: await hashPassword(body.newPassword),
+        // Troca feita: a senha temporária do admin deixa de valer.
+        mustChangePassword: false,
+      })
       .where(eq(usersTable.id, me.id));
     // Revoga as outras sessões; a atual continua válida.
     await db
@@ -408,7 +478,7 @@ authRouter.post(
       }
       await tx
         .update(usersTable)
-        .set({ passwordHash: newPasswordHash })
+        .set({ passwordHash: newPasswordHash, mustChangePassword: false })
         .where(eq(usersTable.id, reset.userId));
       await tx
         .update(sessionsTable)

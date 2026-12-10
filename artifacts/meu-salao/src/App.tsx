@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ComponentType, type FormEvent } from 'react';
 import {
   BadgePercent, BarChart3, Bell, Cake, CalendarCheck, CalendarClock, CalendarPlus, ClipboardList,
   CreditCard, FileSignature, FileText, FolderOpen, Gift, HeartHandshake, HelpCircle, History, Home,
@@ -10,57 +10,94 @@ import { AuthProvider, useAuth } from './lib/auth';
 import { ThemeProvider } from './lib/theme';
 import { firstName, greeting } from './lib/format';
 import { Avatar, Loading } from './components/ui';
-import { PhotoPrompt } from './components/PhotoPrompt';
-import AuthPage from './pages/Auth';
-import { AdminDashboard, ClientHome } from './pages/Home';
-import { ProfessionalsPage, ServicesPage } from './pages/Lists';
-import { PromotionsPage, RafflesPage } from './pages/Campaigns';
-import { AutomationsPage, BirthdaysPage } from './pages/Automations';
-import { NotificationsPage } from './pages/Notifications';
-import { BackupPage, HelpPage, PersonalizationPage, PlaceholderPage, SettingsPage } from './pages/Account';
-import { BookingPage } from './pages/Booking';
-import { HistoryPage, MyAppointmentsPage } from './pages/MyAppointments';
-import { ClientProfilePage } from './pages/Profile';
-import { AgendaPage } from './pages/Agenda';
-import { ClientsAdminPage } from './pages/Clients';
-import { ProfessionalsAdminPage } from './pages/Professionals';
-import { ServicesAdminPage } from './pages/ServicesAdmin';
-import { ProductsAdminPage } from './pages/Products';
-import { AnamnesisPage } from './pages/Anamnesis';
-import { DocumentsPage } from './pages/Documents';
-import { AnamnesesAdminPage, DocumentsAdminPage } from './pages/AdminRecords';
-import { FinancialPage } from './pages/Financial';
-import { CashFlowPage } from './pages/CashFlow';
-import { CommissionsPage } from './pages/Commissions';
-import { ReportsPage } from './pages/Reports';
-import { ContactImportPage } from './pages/ContactImport';
-import { AdminReviewsPage, MyReviewsPage } from './pages/Reviews';
-import { GalleryPage } from './pages/Gallery';
-import { PackagesPage } from './pages/Packages';
+const PhotoPrompt = lazy(() => import('./components/PhotoPrompt').then((m) => ({ default: m.PhotoPrompt })));
+/* Code-splitting por rota (performance): cada página vira um chunk próprio,
+   baixado só quando a view abre — cliente não baixa o admin e vice-versa.
+   O bundle inicial fica só com o shell (menu/auth/tema). */
+const AuthPage = lazy(() => import('./pages/Auth'));
+const AdminDashboard = lazy(() => import('./pages/Home').then((m) => ({ default: m.AdminDashboard })));
+const ClientHome = lazy(() => import('./pages/Home').then((m) => ({ default: m.ClientHome })));
+const ProfessionalsPage = lazy(() => import('./pages/Lists').then((m) => ({ default: m.ProfessionalsPage })));
+const ServicesPage = lazy(() => import('./pages/Lists').then((m) => ({ default: m.ServicesPage })));
+const PromotionsPage = lazy(() => import('./pages/Campaigns').then((m) => ({ default: m.PromotionsPage })));
+const RafflesPage = lazy(() => import('./pages/Campaigns').then((m) => ({ default: m.RafflesPage })));
+const AutomationsPage = lazy(() => import('./pages/Automations').then((m) => ({ default: m.AutomationsPage })));
+const BirthdaysPage = lazy(() => import('./pages/Automations').then((m) => ({ default: m.BirthdaysPage })));
+const NotificationsPage = lazy(() => import('./pages/Notifications').then((m) => ({ default: m.NotificationsPage })));
+const BackupPage = lazy(() => import('./pages/Account').then((m) => ({ default: m.BackupPage })));
+const HelpPage = lazy(() => import('./pages/Account').then((m) => ({ default: m.HelpPage })));
+const PersonalizationPage = lazy(() => import('./pages/Account').then((m) => ({ default: m.PersonalizationPage })));
+const SettingsPage = lazy(() => import('./pages/Account').then((m) => ({ default: m.SettingsPage })));
+const BookingPage = lazy(() => import('./pages/Booking').then((m) => ({ default: m.BookingPage })));
+const HistoryPage = lazy(() => import('./pages/MyAppointments').then((m) => ({ default: m.HistoryPage })));
+const MyAppointmentsPage = lazy(() => import('./pages/MyAppointments').then((m) => ({ default: m.MyAppointmentsPage })));
+const ClientProfilePage = lazy(() => import('./pages/Profile').then((m) => ({ default: m.ClientProfilePage })));
+const AgendaPage = lazy(() => import('./pages/Agenda').then((m) => ({ default: m.AgendaPage })));
+const ClientsAdminPage = lazy(() => import('./pages/Clients').then((m) => ({ default: m.ClientsAdminPage })));
+const ProfessionalsAdminPage = lazy(() => import('./pages/Professionals').then((m) => ({ default: m.ProfessionalsAdminPage })));
+const ServicesAdminPage = lazy(() => import('./pages/ServicesAdmin').then((m) => ({ default: m.ServicesAdminPage })));
+const ProductsAdminPage = lazy(() => import('./pages/Products').then((m) => ({ default: m.ProductsAdminPage })));
+const AnamnesisPage = lazy(() => import('./pages/Anamnesis').then((m) => ({ default: m.AnamnesisPage })));
+const DocumentsPage = lazy(() => import('./pages/Documents').then((m) => ({ default: m.DocumentsPage })));
+const AnamnesesAdminPage = lazy(() => import('./pages/AdminRecords').then((m) => ({ default: m.AnamnesesAdminPage })));
+const DocumentsAdminPage = lazy(() => import('./pages/AdminRecords').then((m) => ({ default: m.DocumentsAdminPage })));
+const FinancialPage = lazy(() => import('./pages/Financial').then((m) => ({ default: m.FinancialPage })));
+const CashFlowPage = lazy(() => import('./pages/CashFlow').then((m) => ({ default: m.CashFlowPage })));
+const CommissionsPage = lazy(() => import('./pages/Commissions').then((m) => ({ default: m.CommissionsPage })));
+const ReportsPage = lazy(() => import('./pages/Reports').then((m) => ({ default: m.ReportsPage })));
+const ContactImportPage = lazy(() => import('./pages/ContactImport').then((m) => ({ default: m.ContactImportPage })));
+const AdminReviewsPage = lazy(() => import('./pages/Reviews').then((m) => ({ default: m.AdminReviewsPage })));
+const MyReviewsPage = lazy(() => import('./pages/Reviews').then((m) => ({ default: m.MyReviewsPage })));
+const GalleryPage = lazy(() => import('./pages/Gallery').then((m) => ({ default: m.GalleryPage })));
+const PackagesPage = lazy(() => import('./pages/Packages').then((m) => ({ default: m.PackagesPage })));
+const RevenuePage = lazy(() => import('./pages/Revenue').then((m) => ({ default: m.RevenuePage })));
+const ExpensesPage = lazy(() => import('./pages/Expenses').then((m) => ({ default: m.ExpensesPage })));
+const SecurityPage = lazy(() => import('./pages/Security').then((m) => ({ default: m.SecurityPage })));
+const ProductsShowcasePage = lazy(() => import('./pages/Showcase').then((m) => ({ default: m.ProductsShowcasePage })));
+const MyProfessionalReportPage = lazy(() => import('./pages/ProfessionalReports').then((m) => ({ default: m.MyProfessionalReportPage })));
 
 interface MenuItem { view: string; label: string; icon: ComponentType<{ size?: number; className?: string }>; }
 
+/**
+ * Menu da cliente: só o que é dela. Os rótulos são de cliente de
+ * propósito (nada de "Configurações"/"Profissionais" iguais aos do
+ * admin) — acesso total é só do admin, e a tela precisa deixar isso
+ * óbvio para quem testa com conta comum.
+ */
 const CLIENT_MENU: MenuItem[] = [
   { view: 'inicio', label: 'Início', icon: Home },
   { view: 'perfil', label: 'Meu perfil', icon: User },
   { view: 'agendar', label: 'Agendar horário', icon: CalendarPlus },
   { view: 'meus-agendamentos', label: 'Meus agendamentos', icon: CalendarCheck },
-  { view: 'historico', label: 'Histórico', icon: History },
+  { view: 'historico', label: 'Meu histórico', icon: History },
   { view: 'anamnese', label: 'Minha anamnese', icon: ClipboardList },
   { view: 'documentos', label: 'Meus documentos', icon: FolderOpen },
-  { view: 'profissionais', label: 'Profissionais', icon: Users },
-  { view: 'servicos', label: 'Serviços', icon: Sparkles },
-  { view: 'produtos', label: 'Produtos', icon: ShoppingBag },
-  { view: 'promocoes', label: 'Promoções', icon: BadgePercent },
-  { view: 'pacotes', label: 'Pacotes', icon: Gift },
-  { view: 'galeria', label: 'Galeria', icon: Images },
+  { view: 'profissionais', label: 'Nossas profissionais', icon: Users },
+  { view: 'servicos', label: 'Serviços e preços', icon: Sparkles },
+  { view: 'produtos', label: 'Produtos para você', icon: ShoppingBag },
+  { view: 'promocoes', label: 'Promoções para você', icon: BadgePercent },
+  { view: 'pacotes', label: 'Meus pacotes', icon: Gift },
+  { view: 'galeria', label: 'Galeria de trabalhos', icon: Images },
   { view: 'sorteios', label: 'Sorteios', icon: Ticket },
   { view: 'avaliacoes', label: 'Avaliar atendimento', icon: Star },
-  { view: 'notificacoes', label: 'Notificações', icon: Bell },
-  { view: 'personalizacao', label: 'Personalização', icon: Palette },
-  { view: 'configuracoes', label: 'Configurações', icon: Settings },
+  { view: 'notificacoes', label: 'Minhas notificações', icon: Bell },
+  { view: 'personalizacao', label: 'Personalizar meu app', icon: Palette },
+  { view: 'configuracoes', label: 'Minha conta e privacidade', icon: Settings },
   { view: 'ajuda', label: 'Ajuda', icon: HelpCircle },
 ];
+
+/**
+ * Views exclusivas do admin. Cliente/profissional nunca renderiza
+ * nenhuma delas — nem por estado, nem por URL direta (#/financeiro):
+ * a guarda em Shell cai para 'inicio'. O backend também barra
+ * (403 em /api/admin/*); isto aqui é a camada de tela.
+ */
+const ADMIN_ONLY_VIEWS = new Set([
+  'agenda', 'clientes', 'anamneses', 'documentos-admin', 'estoque',
+  'financeiro', 'fluxo-caixa', 'faturamento', 'despesas', 'comissoes',
+  'relatorios', 'satisfacao', 'aniversariantes', 'mensagens',
+  'central-notificacoes', 'seguranca', 'backup',
+]);
 
 const ADMIN_MENU: MenuItem[] = [
   { view: 'inicio', label: 'Dashboard', icon: LayoutDashboard },
@@ -92,13 +129,84 @@ const ADMIN_MENU: MenuItem[] = [
   { view: 'backup', label: 'Backup', icon: FileText },
 ];
 
-/** Módulos das próximas fases: navegação e permissão reais, conteúdo honesto. */
-const PLACEHOLDERS: Record<string, [string, string]> = {
-  produtos: ['Produtos', 'A vitrine de produtos do salão para você cuidar da beleza também em casa.'],
-  faturamento: ['Faturamento', 'Faturamento por período, serviço e forma de pagamento.'],
-  despesas: ['Despesas', 'Contas a pagar, vencimentos e categorias de gasto.'],
-  seguranca: ['Segurança', 'Acessos, permissões da equipe e registro de atividades.'],
-};
+/**
+ * Menu da profissional (conta criada/vinculada pelo admin): só o
+ * escopo dela — agenda dela (com agendamento manual p/ as clientes
+ * dela), relatório dela, importar contatos e galeria. Nada de
+ * financeiro geral, outras profissionais ou configurações do salão.
+ */
+const PROFESSIONAL_MENU: MenuItem[] = [
+  { view: 'inicio', label: 'Início', icon: Home },
+  { view: 'minha-agenda', label: 'Minha agenda', icon: CalendarClock },
+  { view: 'meu-relatorio', label: 'Meu relatório', icon: BarChart3 },
+  { view: 'importar-contatos', label: 'Importar contatos', icon: Users },
+  { view: 'galeria', label: 'Galeria de trabalhos', icon: Images },
+  { view: 'agendar', label: 'Agendar como cliente', icon: CalendarPlus },
+  { view: 'meus-agendamentos', label: 'Meus agendamentos', icon: CalendarCheck },
+  { view: 'perfil', label: 'Meu perfil', icon: User },
+  { view: 'notificacoes', label: 'Minhas notificações', icon: Bell },
+  { view: 'personalizacao', label: 'Personalizar meu app', icon: Palette },
+  { view: 'ajuda', label: 'Ajuda', icon: HelpCircle },
+];
+
+/** Primeiro login com senha temporária: só troca a senha e entra. */
+function MustChangePasswordGate() {
+  const { user, setUser, logout } = useAuth();
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setError('');
+    if (next.length < 10) { setError('A nova senha precisa de pelo menos 10 caracteres.'); return; }
+    if (next !== confirm) { setError('A confirmação não bate com a nova senha.'); return; }
+    if (next === current) { setError('A nova senha precisa ser diferente da temporária.'); return; }
+    setBusy(true);
+    try {
+      await api('/api/auth/change-password', {
+        method: 'POST', body: { currentPassword: current, newPassword: next },
+      });
+      if (user) setUser({ ...user, mustChangePassword: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível trocar a senha.');
+    } finally { setBusy(false); }
+  }
+  return (
+    <main className="min-h-dvh flex items-center justify-center p-4">
+      <form onSubmit={(e) => void submit(e)} className="glass-strong w-full max-w-md p-6 flex flex-col gap-4">
+        <div>
+          <h1 className="font-display font-bold text-xl">Troque sua senha temporária</h1>
+          <p className="text-muted text-sm mt-1">
+            Sua conta foi criada pela administração do salão. Crie sua senha
+            definitiva para entrar — a temporária deixa de valer agora.
+          </p>
+        </div>
+        {error && <p role="alert" className="text-sm font-semibold" style={{ color: 'var(--danger)' }}>{error}</p>}
+        <label className="flex flex-col gap-1.5">
+          <span className="field-label">Senha temporária</span>
+          <input type="password" required autoComplete="current-password" className="input-glass"
+            value={current} onChange={(e) => setCurrent(e.target.value)} />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="field-label">Nova senha (mín. 10 caracteres)</span>
+          <input type="password" required autoComplete="new-password" className="input-glass"
+            value={next} onChange={(e) => setNext(e.target.value)} />
+        </label>
+        <label className="flex flex-col gap-1.5">
+          <span className="field-label">Confirmar nova senha</span>
+          <input type="password" required autoComplete="new-password" className="input-glass"
+            value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+        </label>
+        <button type="submit" className="btn-gold" disabled={busy}>
+          {busy ? 'Trocando…' : 'Salvar nova senha e entrar'}
+        </button>
+        <button type="button" className="btn-ghost" onClick={() => void logout()}>Sair</button>
+      </form>
+    </main>
+  );
+}
 
 function Shell() {
   const { user, loading, logout, salon, salonName } = useAuth();
@@ -157,24 +265,55 @@ function Shell() {
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
-  }, [user, view, refreshUnread]);
+    // Sem `view` nas deps: navegar não refaz a chamada — o polling de 12s,
+    // o foco/visibilidade e o onChanged da tela de notificações cobrem.
+  }, [user, refreshUnread]);
 
   useEffect(() => { setView('inicio'); setMenuOpen(false); }, [user?.id]);
+
+  // Deep-link por hash (#/financeiro): a URL pode pedir qualquer view,
+  // mas quem decide é a guarda de papel abaixo — cliente pedindo tela
+  // admin cai no início, sem renderizar nada do admin.
+  useEffect(() => {
+    const fromHash = () => {
+      const asked = window.location.hash.replace(/^#\/?/, '').trim();
+      if (asked) setView(asked);
+    };
+    fromHash();
+    window.addEventListener('hashchange', fromHash);
+    return () => window.removeEventListener('hashchange', fromHash);
+  }, [user?.id]);
 
   if (loading) {
     return <main className="min-h-dvh flex items-center justify-center p-4"><div className="w-full max-w-sm"><Loading label="Preparando seu momento de beleza…" /></div></main>;
   }
-  if (!user) return <AuthPage />;
+  if (!user) {
+    return (
+      <Suspense fallback={<main className="min-h-dvh flex items-center justify-center p-4"><div className="w-full max-w-sm"><Loading label="Preparando seu momento de beleza…" /></div></main>}>
+        <AuthPage />
+      </Suspense>
+    );
+  }
 
   const isAdmin = user.role === 'admin';
   const menu = isAdmin ? ADMIN_MENU
-    : user.role === 'professional'
-      ? [...CLIENT_MENU, { view: 'importar-contatos', label: 'Importar contatos', icon: Users }]
+    : user.role === 'professional' ? PROFESSIONAL_MENU
       : CLIENT_MENU;
-  // Cliente/profissional nunca acessa view administrativa, nem por estado.
-  const allowed = new Set([...menu.map((m) => m.view), 'perfil', 'ajuda', 'notificacoes', 'importar-contatos']);
-  const current = allowed.has(view) ? view : 'inicio';
-  const navigate = (v: string) => { setView(v); setMenuOpen(false); window.scrollTo({ top: 0 }); };
+  // Guarda de papel da tela: view admin só p/ admin; importar contatos
+  // só p/ equipe (admin/profissional); o resto, só o que está no menu
+  // do papel. Qualquer outro pedido (estado ou URL) cai no início.
+  const allowed = new Set([
+    ...menu.map((m) => m.view),
+    'perfil', 'ajuda', 'notificacoes',
+    ...(user.role !== 'client' ? ['importar-contatos'] : []),
+  ]);
+  const current = allowed.has(view) && (isAdmin || !ADMIN_ONLY_VIEWS.has(view))
+    ? view
+    : 'inicio';
+  const navigate = (v: string) => {
+    setView(v); setMenuOpen(false); window.scrollTo({ top: 0 });
+    if (window.location.hash !== `#/${v}`) window.location.hash = `/${v}`;
+  };
 
   const content = (() => {
     switch (current) {
@@ -185,11 +324,14 @@ function Shell() {
       case 'meus-agendamentos': return <MyAppointmentsPage navigate={navigate} />;
       case 'historico': return <HistoryPage navigate={navigate} />;
       case 'agenda': return <AgendaPage />;
+      case 'minha-agenda': return user.role === 'professional'
+        ? <AgendaPage scope="professional" /> : <ClientHome navigate={navigate} />;
+      case 'meu-relatorio': return user.role === 'professional'
+        ? <MyProfessionalReportPage /> : <ClientHome navigate={navigate} />;
       case 'clientes': return <ClientsAdminPage navigate={navigate} />;
       case 'servicos': return isAdmin ? <ServicesAdminPage /> : <ServicesPage />;
       case 'profissionais': return isAdmin ? <ProfessionalsAdminPage /> : <ProfessionalsPage />;
-      case 'produtos': return isAdmin ? <ProductsAdminPage initialTab="produtos" /> : (
-        <PlaceholderPage title="Produtos" description="A vitrine de produtos do salão para você cuidar da beleza também em casa." /> );
+      case 'produtos': return isAdmin ? <ProductsAdminPage initialTab="produtos" /> : <ProductsShowcasePage />;
       case 'estoque': return <ProductsAdminPage initialTab="estoque" />;
       case 'promocoes': return <PromotionsPage isAdmin={isAdmin} navigate={navigate} />;
       case 'sorteios': return <RafflesPage isAdmin={isAdmin} />;
@@ -206,6 +348,9 @@ function Shell() {
       case 'fluxo-caixa': return isAdmin ? <CashFlowPage /> : <ClientHome navigate={navigate} />;
       case 'comissoes': return isAdmin ? <CommissionsPage /> : <ClientHome navigate={navigate} />;
       case 'relatorios': return isAdmin ? <ReportsPage /> : <ClientHome navigate={navigate} />;
+      case 'faturamento': return isAdmin ? <RevenuePage /> : <ClientHome navigate={navigate} />;
+      case 'despesas': return isAdmin ? <ExpensesPage /> : <ClientHome navigate={navigate} />;
+      case 'seguranca': return isAdmin ? <SecurityPage /> : <ClientHome navigate={navigate} />;
       case 'perfil': return <ClientProfilePage />;
       case 'notificacoes': return <NotificationsPage navigate={navigate} onChanged={() => void refreshUnread()} />;
       case 'configuracoes': return <SettingsPage />;
@@ -218,10 +363,9 @@ function Shell() {
       case 'satisfacao': return isAdmin ? <AdminReviewsPage salonName={salonName} /> : <ClientHome navigate={navigate} />;
       case 'galeria': return <GalleryPage navigate={navigate} />;
       case 'pacotes': return <PackagesPage navigate={navigate} />;
-      default: {
-        const [title, description] = PLACEHOLDERS[current] ?? ['Em breve', 'Este módulo está a caminho.'];
-        return <PlaceholderPage title={title} description={description} />;
-      }
+      default: return isAdmin
+        ? <AdminDashboard navigate={navigate} />
+        : <ClientHome navigate={navigate} />;
     }
   })();
 
@@ -235,13 +379,18 @@ function Shell() {
             className="btn-ghost !min-h-11 !min-w-11 !px-3 shrink-0" onClick={() => setMenuOpen(true)}>
             <Menu size={22} aria-hidden />
           </button>
-          <img src={salon.logoUrl || '/logo.png'} alt="" className="w-11 h-11 object-contain shrink-0" aria-hidden />
+          <img src={salon.logoUrl || '/logo-small.webp'} alt="" className="w-11 h-11 object-contain shrink-0" aria-hidden />
           <div className="flex-1 min-w-0">
             <p className="font-display font-bold truncate gold-text" style={{ letterSpacing: '.12em' }}>
               {salonName.toUpperCase()}
             </p>
             <p className="text-sm text-muted truncate">
               {greeting()}, <span className="font-script text-base" style={{ color: 'var(--accent-ink)' }}>{firstName(user.name)}!</span>
+              {' '}
+              <span className="inline-block align-middle text-[11px] font-bold uppercase tracking-wide px-2 py-0.5 rounded-full border"
+                style={{ borderColor: 'var(--accent)', color: 'var(--accent-ink)' }}>
+                {isAdmin ? 'Administração' : user.role === 'professional' ? 'Profissional' : 'Cliente'}
+              </span>
             </p>
           </div>
           <button type="button" aria-label={unread ? `Notificações, ${unread} não lidas` : 'Notificações'}
@@ -271,7 +420,7 @@ function Shell() {
             className="glass-strong anim-slide-in absolute left-0 top-0 h-full w-[85vw] max-w-xs !rounded-none !rounded-r-[var(--radius)] p-5 overflow-y-auto flex flex-col">
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <img src={salon.logoUrl || '/logo.png'} alt="" className="w-14 h-14 object-contain shrink-0" />
+                <img src={salon.logoUrl || '/logo-small.webp'} alt="" className="w-14 h-14 object-contain shrink-0" />
                 <div className="min-w-0">
                   <p className="font-display font-bold truncate" style={{ letterSpacing: '.1em' }}>{salonName.toUpperCase()}</p>
                   <p className="text-muted text-xs truncate">{user.name} • {isAdmin ? 'Administração' : user.role === 'professional' ? 'Profissional' : 'Cliente'}</p>
@@ -319,8 +468,10 @@ function Shell() {
         </div>
       )}
 
-      <main className="max-w-6xl mx-auto px-3 sm:px-5 py-5 pb-16">{content}</main>
-      <PhotoPrompt />
+      <main className="max-w-6xl mx-auto px-3 sm:px-5 py-5 pb-16">
+        <Suspense fallback={<Loading />}>{content}</Suspense>
+      </main>
+      <Suspense fallback={null}><PhotoPrompt /></Suspense>
     </div>
   );
 }

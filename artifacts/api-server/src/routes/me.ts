@@ -10,14 +10,16 @@ import {
   clientsTable,
   db,
   notificationsTable,
+  professionalServicesTable,
   professionalsTable,
+  servicesTable,
   userPreferencesTable,
   usersTable,
 } from '@workspace/db';
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt } from 'drizzle-orm';
 import { logAudit } from '../lib/audit.js';
 import { toDateOnly } from '../lib/dates.js';
-import { asyncHandler, badRequest, notFound, unauthorized } from '../lib/errors.js';
+import { asyncHandler, badRequest, forbidden, notFound, unauthorized } from '../lib/errors.js';
 import { publicUser } from '../lib/serialize.js';
 import { clientIp } from '../lib/session.js';
 import {
@@ -55,49 +57,110 @@ async function ownClient(userId: number) {
   return client ?? null;
 }
 
+/**
+ * Cadastro de profissional vinculado à conta (criado pelo admin).
+ * Cliente comum recebe 403; profissional sem vínculo ativo, idem —
+ * é a prova de escopo que o front usa p/ montar menu/agenda dela.
+ */
+meRouter.get(
+  '/me/professional',
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    if (me.role !== 'professional') {
+      throw forbidden('Esta conta não é de profissional.');
+    }
+    const [professional] = await db
+      .select()
+      .from(professionalsTable)
+      .where(
+        and(
+          eq(professionalsTable.userId, me.id),
+          eq(professionalsTable.isActive, true),
+        ),
+      )
+      .limit(1);
+    if (!professional) {
+      throw forbidden(
+        'Sua conta de profissional não está vinculada a um cadastro ativo do salão.',
+      );
+    }
+    const links = await db
+      .select({ serviceId: professionalServicesTable.serviceId })
+      .from(professionalServicesTable)
+      .where(eq(professionalServicesTable.professionalId, professional.id));
+    const services = links.length
+      ? await db
+          .select()
+          .from(servicesTable)
+          .where(
+            and(
+              inArray(servicesTable.id, links.map((l) => l.serviceId)),
+              eq(servicesTable.isActive, true),
+            ),
+          )
+          .orderBy(asc(servicesTable.name))
+      : [];
+    res.json({
+      id: professional.id,
+      name: professional.name,
+      photoUrl: professional.photoUrl,
+      specialties: professional.specialties,
+      services: services.map(publicService),
+    });
+  }),
+);
+
 meRouter.get(
   '/me/home',
   asyncHandler(async (req, res) => {
     const me = authUser(req);
-    const client = await ownClient(me.id);
     const now = new Date();
+
+    // Performance: tudo que não depende entre si vai em paralelo (antes eram
+    // ~12 round-trips sequenciais ao banco nesta tela).
+    const [client, services, completed, promotions] = await Promise.all([
+      ownClient(me.id),
+      activeServices(),
+      db
+        .select({ serviceId: appointmentsTable.serviceId, total: count() })
+        .from(appointmentsTable)
+        .where(eq(appointmentsTable.status, 'concluido'))
+        .groupBy(appointmentsTable.serviceId),
+      activePromotions(4), // a home exibe no máximo 4
+    ]);
 
     let nextAppointment = null;
     let recentAppointments: Awaited<ReturnType<typeof enrichAppointments>> = [];
     if (client) {
-      const [next] = await db
-        .select()
-        .from(appointmentsTable)
-        .where(
-          and(
-            eq(appointmentsTable.clientId, client.id),
-            gte(appointmentsTable.startsAt, now),
-            inArray(appointmentsTable.status, ['aguardando_confirmacao', 'confirmado']),
-          ),
-        )
-        .orderBy(asc(appointmentsTable.startsAt))
-        .limit(1);
-      if (next) {
-        [nextAppointment] = await enrichAppointments([next]);
-      }
-      const recent = await db
-        .select()
-        .from(appointmentsTable)
-        .where(
-          and(eq(appointmentsTable.clientId, client.id), lt(appointmentsTable.startsAt, now)),
-        )
-        .orderBy(desc(appointmentsTable.startsAt))
-        .limit(5);
-      recentAppointments = await enrichAppointments(recent);
+      const [[next], recent] = await Promise.all([
+        db
+          .select()
+          .from(appointmentsTable)
+          .where(
+            and(
+              eq(appointmentsTable.clientId, client.id),
+              gte(appointmentsTable.startsAt, now),
+              inArray(appointmentsTable.status, ['aguardando_confirmacao', 'confirmado']),
+            ),
+          )
+          .orderBy(asc(appointmentsTable.startsAt))
+          .limit(1),
+        db
+          .select()
+          .from(appointmentsTable)
+          .where(
+            and(eq(appointmentsTable.clientId, client.id), lt(appointmentsTable.startsAt, now)),
+          )
+          .orderBy(desc(appointmentsTable.startsAt))
+          .limit(5),
+      ]);
+      // Um único enrich em lote p/ próximo + recentes (antes: dois).
+      const enriched = await enrichAppointments([...(next ? [next] : []), ...recent]);
+      nextAppointment = next ? (enriched[0] ?? null) : null;
+      recentAppointments = next ? enriched.slice(1) : enriched;
     }
 
     // Populares: contagem real de concluídos; sem dados, catálogo ativo na ordem.
-    const services = await activeServices();
-    const completed = await db
-      .select({ serviceId: appointmentsTable.serviceId, total: count() })
-      .from(appointmentsTable)
-      .where(eq(appointmentsTable.status, 'concluido'))
-      .groupBy(appointmentsTable.serviceId);
     const completedByService = new Map(completed.map((row) => [row.serviceId, row.total]));
     const popularServices = [...services]
       .sort(
@@ -113,7 +176,7 @@ meRouter.get(
     res.json({
       nextAppointment,
       popularServices,
-      promotions: await activePromotions(),
+      promotions,
       recentAppointments,
     });
   }),
@@ -139,16 +202,23 @@ function serializeNotification(row: typeof notificationsTable.$inferSelect) {
   };
 }
 
+const notificationsQuery = z.object({
+  // Vitrines resumidas (home) pedem poucas; padrão mantém o teto histórico.
+  limit: z.coerce.number().int().min(1).max(100).default(100),
+});
+
 meRouter.get(
   '/me/notifications',
   asyncHandler(async (req, res) => {
     const me = authUser(req);
+    const parsed = notificationsQuery.safeParse(req.query);
+    const limit = parsed.success ? parsed.data.limit : 100;
     const rows = await db
       .select()
       .from(notificationsTable)
       .where(eq(notificationsTable.userId, me.id))
       .orderBy(desc(notificationsTable.createdAt))
-      .limit(100);
+      .limit(limit);
     res.json(rows.map(serializeNotification));
   }),
 );

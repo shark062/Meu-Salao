@@ -97,24 +97,80 @@ adminRouter.get(
       summaryHoje,
       summaryMes,
     ] = await Promise.all([
-      db.select().from(financialTransactionsTable),
+      // Performance: projeções enxutas + filtros no banco (antes o dashboard
+      // carregava as tabelas INTEIRAS — inclusive foto base64 de clientes e
+      // snapshots JSON dos agendamentos — a cada abertura).
+      db
+        .select({
+          kind: financialTransactionsTable.kind,
+          status: financialTransactionsTable.status,
+          amountCents: financialTransactionsTable.amountCents,
+          paidAmountCents: financialTransactionsTable.paidAmountCents,
+          dueDate: financialTransactionsTable.dueDate,
+        })
+        .from(financialTransactionsTable)
+        .where(eq(financialTransactionsTable.status, 'pendente')),
       db
         .select({
           amountCents: financialPaymentsTable.amountCents,
           paidAt: financialPaymentsTable.paidAt,
           kind: financialTransactionsTable.kind,
-          category: financialTransactionsTable.category,
-          paymentMethod: financialPaymentsTable.paymentMethod,
           isReversal: financialTransactionsTable.isReversal,
         })
         .from(financialPaymentsTable)
         .innerJoin(
           financialTransactionsTable,
           eq(financialPaymentsTable.transactionId, financialTransactionsTable.id),
+        )
+        // Só o mês corrente alimenta os cards (hoje/mês).
+        .where(
+          and(
+            gte(financialPaymentsTable.paidAt, salonDayRange(`${month}-01`).start),
+            lt(
+              financialPaymentsTable.paidAt,
+              salonDayRange(
+                month.slice(5) === '12'
+                  ? `${Number(month.slice(0, 4)) + 1}-01-01`
+                  : `${month.slice(0, 4)}-${String(Number(month.slice(5)) + 1).padStart(2, '0')}-01`,
+              ).start,
+            ),
+          ),
         ),
-      db.select().from(appointmentsTable),
-      db.select().from(clientsTable),
-      db.select().from(productsTable).where(eq(productsTable.isActive, true)),
+      db
+        .select({
+          id: appointmentsTable.id,
+          clientId: appointmentsTable.clientId,
+          professionalId: appointmentsTable.professionalId,
+          serviceId: appointmentsTable.serviceId,
+          startsAt: appointmentsTable.startsAt,
+          endsAt: appointmentsTable.endsAt,
+          status: appointmentsTable.status,
+          priceCents: appointmentsTable.priceCents,
+          discountCents: appointmentsTable.discountCents,
+          completedAt: appointmentsTable.completedAt,
+          updatedAt: appointmentsTable.updatedAt,
+        })
+        .from(appointmentsTable),
+      db
+        .select({
+          id: clientsTable.id,
+          name: clientsTable.name,
+          birthDate: clientsTable.birthDate,
+          phone: clientsTable.phone,
+          whatsapp: clientsTable.whatsapp,
+          isActive: clientsTable.isActive,
+          createdAt: clientsTable.createdAt,
+        })
+        .from(clientsTable),
+      db
+        .select({
+          id: productsTable.id,
+          name: productsTable.name,
+          stockQuantity: productsTable.stockQuantity,
+          minStock: productsTable.minStock,
+        })
+        .from(productsTable)
+        .where(eq(productsTable.isActive, true)),
       db
         .select({ status: messageQueueTable.status, total: count() })
         .from(messageQueueTable)

@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CalendarOff, Pencil, Plus, Scissors, Trash2 } from 'lucide-react';
 import {
-  createAdminProfessional, createScheduleBlock, deleteAdminProfessional, deleteScheduleBlock,
+  createAdminProfessional, createProfessionalAccount, createScheduleBlock,
+  deactivateProfessionalAccount, deleteAdminProfessional, deleteScheduleBlock,
   fetchAdminProfessional, fetchAdminProfessionals, fetchAdminServices,
   fetchProfessionalSchedule, fetchScheduleBlocks, patchAdminProfessional,
+  resetProfessionalAccountPassword,
   saveProfessionalSchedule, saveProfessionalServices,
   type Id, type ProfessionalFull, type ScheduleBlock, type ServiceFull, type WorkingDay,
 } from '../lib/api';
@@ -61,6 +63,10 @@ export function ProfessionalsAdminPage() {
   const [blocksError, setBlocksError] = useState('');
   const [blockForm, setBlockForm] = useState({ kind: 'folga', startsAt: '', endsAt: '', reason: '' });
   const [deletingBlock, setDeletingBlock] = useState<ScheduleBlock | null>(null);
+  // Acesso ao app (conta criada pelo admin)
+  const [accountEmail, setAccountEmail] = useState('');
+  const [tempPassword, setTempPassword] = useState<string | null>(null);
+  const [deactivatingAccount, setDeactivatingAccount] = useState(false);
 
   const professionals = data.data?.professionals.items ?? [];
   const services = data.data?.services ?? [];
@@ -83,7 +89,7 @@ export function ProfessionalsAdminPage() {
   }, [services]);
 
   async function open(p: ProfessionalFull | 'new', initialTab: Tab = 'dados') {
-    setTab(initialTab); setFormError('');
+    setTab(initialTab); setFormError(''); setTempPassword(null); setAccountEmail('');
     setSchedule(null); setScheduleError(''); setBlocks(null); setBlocksError('');
     if (p === 'new') {
       setEditing('new');
@@ -327,6 +333,74 @@ export function ProfessionalsAdminPage() {
                 </button>
               </div>
               {editing !== 'new' && (
+                <div className="glass !p-4 flex flex-col gap-3">
+                  <h4 className="font-bold">Acesso ao app</h4>
+                  {editing.hasAccount ? (
+                    <>
+                      <p className="text-muted text-sm">
+                        Conta ativa{editing.account?.email ? <>: <strong>{editing.account.email}</strong></> : ''}.
+                        Ela entra só no escopo dela: agenda dela, agendamento manual
+                        para as clientes dela e relatório dela.
+                        {editing.account?.mustChangePassword
+                          ? ' Ainda não trocou a senha temporária.'
+                          : ''}
+                      </p>
+                      {tempPassword && (
+                        <Notice kind="success">
+                          Nova senha temporária (aparece só agora, repasse para ela):{' '}
+                          <strong className="select-all">{tempPassword}</strong>
+                        </Notice>
+                      )}
+                      <div className="flex flex-col sm:flex-row gap-3">
+                        <button type="button" className="btn-ghost flex-1" disabled={busy}
+                          onClick={() => void run(async () => {
+                            const r = await resetProfessionalAccountPassword(editing.id);
+                            setTempPassword(r.temporaryPassword);
+                          }, 'Senha temporária gerada.')}>
+                          Gerar nova senha temporária
+                        </button>
+                        <button type="button" className="btn-ghost flex-1" disabled={busy}
+                          style={{ color: 'var(--danger)' }}
+                          onClick={() => setDeactivatingAccount(true)}>
+                          Desativar acesso
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <p className="text-muted text-sm">
+                        Sem conta, ela não entra na área administrativa. Crie o acesso
+                        com o e-mail dela: o sistema gera uma senha temporária para você
+                        repassar, e ela troca no primeiro login.
+                      </p>
+                      {tempPassword && (
+                        <Notice kind="success">
+                          Senha temporária (aparece só agora, repasse para ela):{' '}
+                          <strong className="select-all">{tempPassword}</strong>
+                        </Notice>
+                      )}
+                      <div className="flex flex-col sm:flex-row gap-3 sm:items-end">
+                        <div className="flex-1">
+                          <TextField label="E-mail da profissional" type="email" inputMode="email"
+                            value={accountEmail} onChange={setAccountEmail}
+                            placeholder="nome@email.com" />
+                        </div>
+                        <button type="button" className="btn-gold shrink-0" disabled={busy || !accountEmail.trim()}
+                          onClick={() => void run(async () => {
+                            const r = await createProfessionalAccount(editing.id, accountEmail.trim());
+                            setTempPassword(r.temporaryPassword);
+                            const detail = await fetchAdminProfessional(editing.id);
+                            setEditing(detail.professional);
+                            data.reload();
+                          }, 'Acesso criado para a profissional.')}>
+                          Criar acesso
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+              {editing !== 'new' && (
                 <button type="button" className="text-sm underline cursor-pointer self-center inline-flex items-center gap-1 min-h-11 px-2"
                   style={{ color: 'var(--danger)' }} onClick={() => setDeleting(editing)}>
                   <Trash2 size={15} aria-hidden /> Remover profissional
@@ -477,6 +551,20 @@ export function ProfessionalsAdminPage() {
         </Modal>
       )}
 
+      {deactivatingAccount && editing && editing !== 'new' && (
+        <ConfirmDialog title="Desativar acesso da profissional?" danger busy={busy}
+          text={`${editing.name} perde o acesso à área administrativa na hora (sessões encerradas e papel volta a cliente). O cadastro e o histórico dela continuam.`}
+          confirmLabel="Sim, desativar acesso"
+          onClose={() => setDeactivatingAccount(false)}
+          onConfirm={() => void run(async () => {
+            await deactivateProfessionalAccount(editing.id);
+            setDeactivatingAccount(false);
+            setTempPassword(null);
+            const detail = await fetchAdminProfessional(editing.id);
+            setEditing(detail.professional);
+            data.reload();
+          }, 'Acesso desativado.')} />
+      )}
       {deleting && (
         <ConfirmDialog title="Remover profissional?" danger busy={busy}
           text={`"${deleting.name}" sai da agenda e do agendamento online. Atendimentos passados são preservados no histórico.`}
