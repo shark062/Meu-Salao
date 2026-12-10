@@ -1,0 +1,278 @@
+import { useEffect, useState } from 'react';
+import { BookUser, ChevronLeft, ChevronRight, History, MessageCircle, Plus, UserRound } from 'lucide-react';
+import {
+  createAdminClient, fetchAdminClient, fetchAdminClients, fetchClientHistory, patchAdminClient,
+  type ClientRecord, type HistoryEntry,
+} from '../lib/api';
+import { dateOnly, dateTime, errMsg, maskCpf, maskPhone } from '../lib/format';
+import {
+  Avatar, EmptyState, ErrorBox, GlassCard, Loading, Modal, Notice, PageTitle, SearchInput,
+  Tabs, useToast,
+} from '../components/ui';
+import {
+  ClientFormFields, clientFormToPayload, clientToForm, emptyClientForm, validateClientForm,
+  type ClientFormState,
+} from './Profile';
+
+/** View admin `clientes`. */
+export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => void }) {
+  const { toast, show } = useToast();
+  const [search, setSearch] = useState('');
+  const [debounced, setDebounced] = useState('');
+  const [page, setPage] = useState(1);
+  const [items, setItems] = useState<ClientRecord[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [tick, setTick] = useState(0);
+
+  const [editing, setEditing] = useState<ClientRecord | 'new' | null>(null);
+  const [form, setForm] = useState<ClientFormState>(emptyClientForm);
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [formBusy, setFormBusy] = useState(false);
+  const [formError, setFormError] = useState('');
+  const [detailTab, setDetailTab] = useState<'ficha' | 'historico'>('ficha');
+  const [history, setHistory] = useState<HistoryEntry[] | null>(null);
+  const [historyError, setHistoryError] = useState('');
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  useEffect(() => {
+    const id = window.setTimeout(() => { setDebounced(search.trim()); setPage(1); }, 350);
+    return () => window.clearTimeout(id);
+  }, [search]);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true); setError('');
+    fetchAdminClients(debounced, page)
+      .then((r) => {
+        if (cancelled) return;
+        setItems(r.items); setTotal(r.total); setHasMore(r.hasMore); setLoading(false);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) { setError(errMsg(e)); setLoading(false); }
+      });
+    return () => { cancelled = true; };
+  }, [debounced, page, tick]);
+
+  async function openClient(c: ClientRecord) {
+    setDetailTab('ficha'); setHistory(null); setHistoryError(''); setFormError(''); setFormErrors({});
+    setEditing(c);
+    setForm(clientToForm(c));
+    if (c.id === null) return;
+    try {
+      const full = await fetchAdminClient(c.id);
+      setEditing(full);
+      setForm(clientToForm(full));
+    } catch {
+      // Mantém os dados da lista; o erro aparece se tentar salvar/histórico.
+    }
+  }
+
+  async function openHistory() {
+    setDetailTab('historico');
+    if (!editing || editing === 'new' || editing.id === null || history !== null) return;
+    setHistoryLoading(true); setHistoryError('');
+    try {
+      setHistory(await fetchClientHistory(editing.id));
+    } catch (e) {
+      setHistoryError(errMsg(e));
+    } finally { setHistoryLoading(false); }
+  }
+
+  async function save() {
+    const errs = validateClientForm(form);
+    setFormErrors(errs);
+    if (Object.keys(errs).length) {
+      setFormError('Confira os campos destacados e tente de novo.');
+      return;
+    }
+    setFormBusy(true); setFormError('');
+    try {
+      const payload = clientFormToPayload(form, {
+        includeActive: true,
+        originalPreferences: editing !== 'new' && editing ? editing.preferences : undefined,
+      });
+      if (editing === 'new') {
+        await createAdminClient(payload);
+        show('Cliente cadastrada com sucesso.');
+      } else if (editing && editing.id !== null) {
+        await patchAdminClient(editing.id, payload);
+        show('Ficha da cliente atualizada.');
+      }
+      setEditing(null);
+      setTick((t) => t + 1);
+    } catch (e) {
+      setFormError(errMsg(e));
+    } finally { setFormBusy(false); }
+  }
+
+  async function toggleActive(c: ClientRecord) {
+    if (c.id === null) return;
+    try {
+      await patchAdminClient(c.id, { isActive: !c.isActive });
+      show(c.isActive ? 'Cliente desativada.' : 'Cliente reativada.');
+      setTick((t) => t + 1);
+      if (editing !== 'new' && editing?.id === c.id) {
+        setEditing({ ...editing, isActive: !c.isActive });
+        setForm((f) => ({ ...f, isActive: !c.isActive }));
+      }
+    } catch (e) {
+      show(errMsg(e), 'error');
+    }
+  }
+
+  return (
+    <div className="anim-rise">
+      <PageTitle title="Clientes"
+        subtitle={total !== null ? `${total} cliente${total === 1 ? '' : 's'} cadastrada${total === 1 ? '' : 's'}.` : 'Cadastro completo das suas clientes.'} />
+      <div className="flex flex-col sm:flex-row gap-3 mb-5">
+        <div className="flex-1">
+          <SearchInput value={search} onChange={setSearch} label="Buscar por nome, telefone ou e-mail" />
+        </div>
+        <button type="button" className="btn-gold shrink-0"
+          onClick={() => {
+            setEditing('new'); setForm(emptyClientForm); setFormErrors({}); setFormError('');
+            setDetailTab('ficha'); setHistory(null);
+          }}>
+          <Plus size={19} aria-hidden /> Nova cliente
+        </button>
+        {navigate && (
+          <button type="button" className="btn-ghost shrink-0" onClick={() => navigate('importar-contatos')}>
+            <BookUser size={18} aria-hidden /> Importar contatos
+          </button>
+        )}
+      </div>
+
+      {loading ? <Loading label="Carregando clientes…" />
+        : error ? <ErrorBox message={error} onRetry={() => setTick((t) => t + 1)} />
+        : items.length ? (
+          <>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {items.map((c) => (
+                <GlassCard key={String(c.id)} className={`!p-4 glass-hover ${c.isActive ? '' : 'opacity-60'}`}>
+                  <button type="button" className="w-full text-left cursor-pointer"
+                    onClick={() => void openClient(c)} aria-label={`Abrir ficha de ${c.name}`}>
+                    <span className="flex items-center gap-3">
+                      <Avatar name={c.name} src={c.avatarUrl} size={52} />
+                      <span className="min-w-0">
+                        <span className="font-semibold block truncate">{c.name}</span>
+                        <span className="text-muted text-sm block truncate">
+                          {maskPhone(c.whatsapp || c.phone) || c.email || 'Sem contato cadastrado'}
+                        </span>
+                        {!c.isActive && <span className="text-xs font-bold uppercase" style={{ color: 'var(--danger)' }}>desativada</span>}
+                      </span>
+                    </span>
+                  </button>
+                  <div className="flex gap-2 mt-3">
+                    {(c.whatsapp || c.phone) && (
+                      <a className="btn-ghost !min-h-11 !py-1.5 flex-1 text-sm" target="_blank" rel="noreferrer"
+                        href={`https://wa.me/${(c.whatsapp || c.phone).replace(/\D/g, '').replace(/^(\d{10,11})$/, '55$1')}`}>
+                        <MessageCircle size={16} aria-hidden /> WhatsApp
+                      </a>
+                    )}
+                    <button type="button" className="btn-ghost !min-h-11 !py-1.5 flex-1 text-sm"
+                      onClick={() => void openClient(c)}>
+                      <UserRound size={16} aria-hidden /> Ficha
+                    </button>
+                  </div>
+                </GlassCard>
+              ))}
+            </div>
+            {(page > 1 || hasMore) && (
+              <div className="flex items-center justify-center gap-3 mt-6">
+                <button type="button" className="btn-ghost !min-h-11" disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  <ChevronLeft size={18} aria-hidden /> Anterior
+                </button>
+                <span className="text-muted text-sm">Página {page}{total !== null ? ` • ${total} clientes` : ''}</span>
+                <button type="button" className="btn-ghost !min-h-11" disabled={!hasMore}
+                  onClick={() => setPage((p) => p + 1)}>
+                  Próxima <ChevronRight size={18} aria-hidden />
+                </button>
+              </div>
+            )}
+          </>
+        ) : (
+          <EmptyState title={debounced ? 'Nenhuma cliente encontrada' : 'Nenhuma cliente ainda'}
+            text={debounced
+              ? 'Tente outro nome, telefone ou e-mail — ou limpe a busca.'
+              : 'Cadastre a primeira cliente no botão Nova cliente. Ela também entra aqui ao criar conta no app.'} />
+        )}
+
+      {editing && (
+        <Modal wide onClose={() => setEditing(null)}
+          title={editing === 'new' ? 'Nova cliente' : `Ficha de ${editing.name}`}>
+          {editing !== 'new' && (
+            <div className="mb-5">
+              <Tabs label="Ficha ou histórico" value={detailTab}
+                onChange={(t) => { if (t === 'historico') void openHistory(); else setDetailTab('ficha'); }}
+                options={[
+                  { value: 'ficha', label: 'Ficha completa' },
+                  { value: 'historico', label: 'Histórico de alterações' },
+                ]} />
+            </div>
+          )}
+
+          {detailTab === 'ficha' ? (
+            <form noValidate onSubmit={(e) => { e.preventDefault(); void save(); }} className="flex flex-col gap-4">
+              {formError && <Notice kind="error">{formError}</Notice>}
+              {editing !== 'new' && (
+                <div className="flex items-center gap-4 flex-wrap">
+                  <Avatar name={editing.name} src={editing.avatarUrl} size={64} />
+                  <div className="text-sm text-muted">
+                    {editing.cpf && <p>CPF {maskCpf(editing.cpf)}</p>}
+                    {editing.birthDate && <p>Nascimento {dateOnly(editing.birthDate)}</p>}
+                    {editing.createdAt && <p>Cliente desde {dateOnly(editing.createdAt)}</p>}
+                    {editing.userId !== null && <p className="text-gold font-semibold">Tem conta no app</p>}
+                  </div>
+                </div>
+              )}
+              <ClientFormFields form={form} setForm={setForm} errors={formErrors} showActive />
+              <div className="flex flex-col-reverse sm:flex-row gap-3">
+                <button type="button" className="btn-ghost flex-1" disabled={formBusy}
+                  onClick={() => setEditing(null)}>Cancelar</button>
+                <button type="submit" className="btn-gold flex-1" disabled={formBusy}>
+                  {formBusy ? 'Salvando…' : editing === 'new' ? 'Cadastrar cliente' : 'Salvar ficha'}
+                </button>
+              </div>
+              {editing !== 'new' && editing.id !== null && (
+                <button type="button" className="text-sm underline cursor-pointer self-center min-h-11 inline-flex items-center px-2"
+                  style={{ color: editing.isActive ? 'var(--danger)' : 'var(--success)' }}
+                  onClick={() => void toggleActive(editing)}>
+                  {editing.isActive ? 'Desativar cliente' : 'Reativar cliente'}
+                </button>
+              )}
+            </form>
+          ) : (
+            <div>
+              {historyLoading ? <Loading label="Carregando histórico…" />
+                : historyError ? <ErrorBox message={historyError} onRetry={() => { setHistory(null); void openHistory(); }} />
+                : history && history.length ? (
+                  <ol className="flex flex-col gap-3">
+                    {history.map((h) => (
+                      <li key={h.id} className="glass !p-4 flex gap-3">
+                        <History className="text-gold shrink-0 mt-0.5" size={19} aria-hidden />
+                        <div className="min-w-0">
+                          <p className="font-semibold">{h.title}</p>
+                          {h.description && <p className="text-muted text-sm mt-0.5 break-words">{h.description}</p>}
+                          <p className="text-muted text-xs mt-1">
+                            {[dateTime(h.createdAt), h.actorName && `por ${h.actorName}`].filter(Boolean).join(' • ')}
+                          </p>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <EmptyState title="Sem alterações registradas"
+                    text="Quando a ficha desta cliente for alterada, o registro aparecerá aqui." />
+                )}
+            </div>
+          )}
+        </Modal>
+      )}
+      {toast}
+    </div>
+  );
+}

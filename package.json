@@ -1,0 +1,19 @@
+{
+  "name": "meu-salao",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.26.1",
+  "scripts": {
+    "build": "pnpm run typecheck && pnpm -r --if-present run build",
+    "typecheck": "pnpm run typecheck:libs && pnpm -r --filter \"./artifacts/**\" --if-present run typecheck",
+    "typecheck:libs": "tsc --build",
+    "dev:api": "pnpm --filter @workspace/api-server run dev",
+    "dev:web": "pnpm --filter @workspace/meu-salao run dev"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.2",
+    "@electric-sql/pglite": "^0.3.0",
+    "@electric-sql/pglite-socket": "^0.0.5",
+    "puppeteer-core": "^24.0.0"
+  }
+}

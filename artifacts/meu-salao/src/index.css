@@ -1,0 +1,185 @@
+@import "tailwindcss";
+
+/* ============================================================
+   Meu Salão — Design System único
+   Black & Gold Luxury + Glassmorphism
+   Tokens via CSS variables; personalização sobrescreve em runtime.
+   ============================================================ */
+:root {
+  --black: #111111;
+  --black-deep: #171717;
+  --graphite: #292929;
+  --gold: #c5a15b;
+  --gold-light: #d8b66b;
+  --champagne: #f4eee5;
+  --soft-white: #faf8f3;
+
+  /* personalizáveis */
+  --accent: #c5a15b;
+  --accent-light: #d8b66b;
+  /* dourado legível como TEXTO sobre o fundo do tema (contraste AA) */
+  --accent-ink: #d8b66b;
+  --glass-opacity: 0.45;
+  --glass-blur: 18px;
+  --radius: 20px;
+  --font-family: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* papel de parede padrão: ondas douradas sobre preto (ref. 14, SVG próprio) */
+  --wallpaper: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='900' height='600' viewBox='0 0 900 600'%3E%3Cg fill='none' stroke='%23C5A15B' stroke-width='1.4'%3E%3Cpath d='M-40 470 C180 380 320 560 540 460 S860 350 960 430' opacity='.55'/%3E%3Cpath d='M-40 510 C200 420 340 600 560 500 S880 390 960 470' opacity='.38'/%3E%3Cpath d='M-40 430 C160 340 300 520 520 420 S840 310 960 390' opacity='.30'/%3E%3Cpath d='M-40 140 C220 60 380 220 600 120 S860 30 960 90' opacity='.22'/%3E%3Cpath d='M-40 180 C240 100 400 260 620 160 S880 70 960 130' opacity='.15'/%3E%3C/g%3E%3C/svg%3E"),
+               radial-gradient(1100px 600px at 85% -10%, rgba(197,161,91,.24), transparent 60%),
+               linear-gradient(160deg, #171717 0%, #111111 55%, #1c1a16 100%);
+
+  /* tema escuro (padrão luxo) */
+  --text: #f4eee5;
+  --text-muted: rgba(244, 238, 229, 0.72);
+  --glass-bg: rgba(41, 41, 41, var(--glass-opacity));
+  --glass-bg-strong: rgba(23, 23, 23, calc(var(--glass-opacity) + 0.42));
+  --glass-border: rgba(197, 161, 91, 0.28);
+  --input-bg: rgba(17, 17, 17, 0.45);
+  --shadow: 0 18px 45px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(197,161,91,.06), 0 6px 28px rgba(197,161,91,.10);
+  --danger: #f0a3a3;
+  --success: #a8d8b0;
+}
+
+html[data-theme="light"] {
+  --accent-ink: #7d5f22;
+  --text: #221d14;
+  --text-muted: rgba(34, 29, 20, 0.72);
+  --glass-bg: rgba(250, 248, 243, var(--glass-opacity));
+  --glass-bg-strong: rgba(250, 248, 243, calc(var(--glass-opacity) + 0.44));
+  --glass-border: rgba(197, 161, 91, 0.45);
+  --input-bg: rgba(255, 255, 255, 0.55);
+  --shadow: 0 18px 45px rgba(90, 70, 35, 0.22);
+  --danger: #a52a2a;
+  --success: #256b35;
+}
+
+html { font-size: 16px; }
+body {
+  margin: 0;
+  min-height: 100dvh;
+  font-family: var(--font-family);
+  color: var(--text);
+  background: var(--wallpaper);
+  background-attachment: fixed;
+  background-size: cover;
+  background-position: center;
+  -webkit-font-smoothing: antialiased;
+  transition: background .5s ease, color .3s ease;
+}
+
+h1, h2, h3, .font-display {
+  font-family: "Playfair Display", Georgia, "Times New Roman", serif;
+  letter-spacing: .06em;
+}
+.font-script {
+  font-family: "Snell Roundhand", "Brush Script MT", "Segoe Script", cursive;
+  letter-spacing: .02em;
+}
+/* dourado como folha metálica */
+.gold-text {
+  background: linear-gradient(115deg, #a37f3e 0%, var(--accent) 30%, #f0dcab 50%, var(--accent-light) 68%, #96762f 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+}
+html[data-theme="light"] .gold-text {
+  background: linear-gradient(115deg, #6e541c, #8a6a2a 35%, #a37f3e 55%, #7d5f22);
+  -webkit-background-clip: text; background-clip: text;
+}
+.lucide { stroke-width: 1.5; }
+.text-muted { color: var(--text-muted); }
+.text-gold { color: var(--accent-light); }
+html[data-theme="light"] .text-gold { color: #7d5f22; }
+
+/* ---------- vidro ---------- */
+.glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(var(--glass-blur)) saturate(1.25);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.25);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.glass-strong {
+  background: var(--glass-bg-strong);
+  backdrop-filter: blur(calc(var(--glass-blur) + 8px)) saturate(1.3);
+  -webkit-backdrop-filter: blur(calc(var(--glass-blur) + 8px)) saturate(1.3);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.glass-hover { transition: transform .25s ease, border-color .25s ease, box-shadow .25s ease; }
+.glass-hover:hover { transform: translateY(-2px); border-color: var(--accent); }
+.gold-line { height: 1px; background: linear-gradient(90deg, transparent, var(--accent), transparent); border: 0; }
+.gold-ring { box-shadow: 0 0 0 2px var(--accent), 0 8px 24px rgba(0,0,0,.35); }
+
+/* ---------- botões e campos ---------- */
+.btn-gold {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  min-height: 3rem; padding: .75rem 1.5rem; border-radius: 999px; border: 1px solid var(--accent-light);
+  background: linear-gradient(135deg, var(--accent-light), var(--accent) 55%, #a37f3e);
+  color: #1c1608; font-weight: 700; cursor: pointer;
+  box-shadow: 0 10px 28px rgba(197, 161, 91, .35);
+  transition: transform .2s ease, filter .2s ease, opacity .2s ease;
+}
+.btn-gold:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.07); }
+.btn-gold:disabled { opacity: .55; cursor: not-allowed; }
+
+.btn-ghost {
+  display: inline-flex; align-items: center; justify-content: center; gap: .5rem;
+  min-height: 3rem; padding: .75rem 1.25rem; border-radius: 999px; cursor: pointer;
+  background: var(--glass-bg); color: var(--text); border: 1px solid var(--glass-border);
+  backdrop-filter: blur(var(--glass-blur));
+  transition: border-color .2s ease, transform .2s ease, opacity .2s ease;
+}
+.btn-ghost:hover:not(:disabled) { border-color: var(--accent); transform: translateY(-1px); }
+.btn-ghost:disabled { opacity: .55; cursor: not-allowed; }
+
+.input-glass {
+  width: 100%; min-height: 3rem; padding: .75rem 1rem; border-radius: calc(var(--radius) * .65);
+  background: var(--input-bg); color: var(--text);
+  border: 1px solid var(--glass-border); outline: none;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+.input-glass::placeholder { color: var(--text-muted); }
+.input-glass:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(197,161,91,.28); }
+select.input-glass option { color: #171717; }
+label.field-label { display: block; font-size: .85rem; font-weight: 600; margin-bottom: .4rem; color: var(--text-muted); }
+
+:focus-visible { outline: 3px solid var(--accent-ink); outline-offset: 2px; border-radius: 6px; }
+
+/* ---------- menu lateral / animações ---------- */
+@keyframes slide-in { from { transform: translateX(-105%);} to { transform: translateX(0);} }
+@keyframes fade-in { from { opacity: 0;} to { opacity: 1;} }
+@keyframes rise { from { opacity: 0; transform: translateY(14px);} to { opacity: 1; transform: translateY(0);} }
+.anim-slide-in { animation: slide-in .32s cubic-bezier(.22,.9,.3,1) both; }
+.anim-fade-in { animation: fade-in .25s ease both; }
+.anim-rise { animation: rise .45s ease both; }
+
+.menu-item {
+  display: flex; align-items: center; gap: .8rem; width: 100%; text-align: left;
+  padding: .8rem 1rem; border-radius: calc(var(--radius) * .7); cursor: pointer;
+  color: var(--text); border: 1px solid transparent; background: transparent;
+  transition: background .2s ease, border-color .2s ease, transform .15s ease;
+}
+.menu-item:hover { background: var(--glass-bg); transform: translateX(3px); }
+.menu-item.active { background: var(--glass-bg); border-color: var(--accent); color: var(--accent-ink); }
+
+input[type="range"] { accent-color: var(--accent); width: 100%; min-height: 2rem; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: rgba(197,161,91,.5); border-radius: 99px; }
+
+/* login ref. 11: esferas/ondas douradas desfocadas atrás do cartão de vidro */
+.login-orbs { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.login-orbs span { position: absolute; border-radius: 999px; filter: blur(2px); }
+.login-orbs span:nth-child(1){width:340px;height:340px;left:-90px;top:-70px;background:radial-gradient(circle at 32% 30%,rgba(240,220,171,.95),rgba(197,161,91,.55) 42%,rgba(120,90,40,.12) 72%,transparent)}
+.login-orbs span:nth-child(2){width:260px;height:260px;right:-60px;top:16%;background:radial-gradient(circle at 35% 30%,rgba(216,182,107,.9),rgba(160,120,60,.45) 48%,transparent 74%)}
+.login-orbs span:nth-child(3){width:420px;height:420px;right:-140px;bottom:-180px;background:radial-gradient(circle at 38% 32%,rgba(197,161,91,.75),rgba(110,82,38,.35) 52%,transparent 76%)}
+.login-orbs span:nth-child(4){width:150px;height:150px;left:8%;bottom:9%;background:radial-gradient(circle at 35% 30%,rgba(244,238,229,.85),rgba(197,161,91,.5) 50%,transparent 75%)}
+.login-orbs span:nth-child(5){width:90px;height:90px;left:64%;top:6%;background:radial-gradient(circle at 35% 30%,rgba(240,220,171,.9),rgba(197,161,91,.4) 55%,transparent 78%)}
+/* gráfico de barras douradas (refs. 9/13) */
+.gold-bar { background: linear-gradient(180deg,#f0dcab,var(--accent) 55%,#96762f); border-radius: 8px 8px 3px 3px; box-shadow: 0 4px 16px rgba(197,161,91,.35); transition: height .6s ease; }
+
+/* fatia de pizza focável: foco visível também no SVG */
+.pie-slice:focus { outline: none; stroke: var(--accent-ink); stroke-width: 3.5; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
