@@ -97,6 +97,31 @@ function isMobile(digits: string): boolean {
 }
 
 /**
+ * Normalização tolerante só da importação (agenda real é bagunçada):
+ * além do padrão, aceita tronco 0, código de operadora (0 21 11 9…),
+ * +55 com tronco e celular antigo de 8 dígitos começando 6–9 (ganha o 9).
+ */
+export function normalizeImportedPhone(value: string): string | null {
+  const direct = normalizePhoneBR(value, false);
+  if (direct) return direct;
+  let digits = value.replace(/\D/g, '');
+  if (digits.startsWith('55') && digits.length >= 14) digits = digits.slice(2);
+  // 0 + operadora (2) + DDD (2) + número (8/9)
+  if (digits.startsWith('0') && (digits.length === 13 || digits.length === 14)) {
+    digits = digits.slice(3);
+  } else if (digits.startsWith('0') && (digits.length === 11 || digits.length === 12)) {
+    digits = digits.slice(1); // tronco 0 + DDD + número
+  }
+  const retry = normalizePhoneBR(digits, false);
+  if (retry) return retry;
+  // Celular antigo sem o nono dígito: DDD + 8 dígitos começando 6–9.
+  if (digits.length === 10 && /^[6-9]/.test(digits.slice(2))) {
+    return normalizePhoneBR(`${digits.slice(0, 2)}9${digits.slice(2)}`, false);
+  }
+  return null;
+}
+
+/**
  * Normaliza um contato cru. `valid=false` quando falta nome utilizável
  * ou não há nenhum telefone/e-mail válido; telefones/e-mails inválidos
  * individuais viram `errors` sem invalidar o item se sobrar um canal.
@@ -112,7 +137,7 @@ export function normalizeContact(raw: RawContact): NormalizedContact {
   let whatsapp: string | null = null;
   let whatsappScore = -1;
   for (const entry of raw.phones.slice(0, MAX_PHONES_PER_CONTACT)) {
-    const normalized = normalizePhoneBR(entry.value, false);
+    const normalized = normalizeImportedPhone(entry.value);
     if (!normalized) {
       errors.push(`Telefone inválido ignorado: ${entry.value.slice(0, 40)}`);
       continue;
@@ -551,7 +576,8 @@ export function parseVCardText(text: string): ParsedVCardBatch {
           break;
         }
         case 'TEL': {
-          const value = prop.value.replace(/^tel:/i, '').trim();
+          // vCard 4.0: TEL;VALUE=uri:tel:+55-11-99999-0000;ext=123
+          const value = prop.value.replace(/^tel:/i, '').split(';')[0]!.trim();
           if (value) contact.phones.push({ value, types: propertyTypes(prop) });
           break;
         }

@@ -1,0 +1,150 @@
+// Verificação da importação de contatos em qualquer navegador:
+// detecção do Contact Picker, erros do seletor, decodificação de arquivo,
+// lotes .vcf, CSV Google/Outlook e parser vCard de cada origem.
+// Uso: node scripts/verify-importar-contatos.mjs
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const root = new URL('..', import.meta.url).pathname;
+const out = join(root, 'scripts/.tmp-import-test');
+rmSync(out, { recursive: true, force: true });
+mkdirSync(out, { recursive: true });
+execFileSync(process.execPath, [
+  join(root, 'node_modules/typescript/bin/tsc'),
+  join(root, 'artifacts/meu-salao/src/lib/contact-import-client.ts'),
+  join(root, 'artifacts/api-server/src/lib/contact-import.ts'),
+  '--outDir', out, '--module', 'nodenext', '--target', 'es2022',
+  '--moduleResolution', 'nodenext', '--skipLibCheck',
+], { stdio: 'inherit' });
+// zod vive no node_modules da API (pnpm); liga para o JS compilado achar.
+symlinkSync(join(root, 'artifacts/api-server/node_modules'), join(out, 'node_modules'), 'dir');
+
+const client = await import(pathToFileURL(join(out, 'meu-salao/src/lib/contact-import-client.js')));
+const server = await import(pathToFileURL(join(out, 'api-server/src/lib/contact-import.js')));
+
+let passed = 0;
+function assert(cond, msg) {
+  if (!cond) throw new Error(`FALHOU: ${msg}`);
+  passed += 1;
+  console.log(`PASS ${msg}`);
+}
+
+// --- Detecção do Contact Picker por navegador ---
+const manager = { select: async () => [{ name: ['Ana'], tel: ['11999990001'] }] };
+assert(client.detectContactPicker({ contacts: manager }, true).kind === 'available',
+  'Chrome Android: navigator.contacts sem construtor ContactsManager é detectado');
+assert(client.detectContactPicker({}, true).kind === 'unsupported',
+  'Safari/Firefox/desktop: sem API = unsupported (caminho .vcf)');
+assert(client.detectContactPicker({}, false).kind === 'insecure',
+  'HTTP sem contexto seguro = insecure com explicação');
+assert(client.detectContactPicker({ contacts: {} }, true).kind === 'unsupported',
+  'contacts sem select não é tratado como disponível');
+
+// --- Seletor: propriedades suportadas e erros claros ---
+const noEmail = {
+  getProperties: async () => ['name', 'tel', 'address'],
+  select: async (props) => {
+    if (props.includes('email')) throw new TypeError('unsupported');
+    return [{ name: ['Bia'], tel: ['+55 11 98888-0002'] }];
+  },
+};
+const picked = await client.pickContacts(noEmail);
+assert(picked.kind === 'picked' && picked.contacts[0].name === 'Bia',
+  'seletor sem suporte a email: pede só name/tel e funciona');
+const abort = { select: async () => { const e = new Error('x'); e.name = 'AbortError'; throw e; } };
+assert((await client.pickContacts(abort)).kind === 'cancelled', 'cancelar não vira erro');
+const denied = { select: async () => { const e = new Error('x'); e.name = 'NotAllowedError'; throw e; } };
+const deniedOut = await client.pickContacts(denied);
+assert(deniedOut.kind === 'blocked' && deniedOut.message.includes('Importar contatos'),
+  'permissão negada: mensagem curta, próximo toque abre o arquivo');
+const empty = { select: async () => [] };
+assert((await client.pickContacts(empty)).kind === 'empty', 'seleção vazia avisa, não é botão morto');
+
+// --- Rota automática do botão único (usuário não escolhe nada) ---
+assert(client.resolveImportRoute(client.detectContactPicker({ contacts: manager }, true)) === 'native',
+  'com seletor nativo: botão abre a agenda direto');
+assert(client.resolveImportRoute(client.detectContactPicker({}, true)) === 'file',
+  'sem seletor nativo (iPhone/Firefox/computador): botão abre o arquivo direto');
+assert(client.resolveImportRoute(client.detectContactPicker({}, false)) === 'file',
+  'sem contexto seguro: botão abre o arquivo direto');
+assert(client.resolveImportRoute(client.detectContactPicker({ contacts: manager }, true), true) === 'file',
+  'seletor bloqueado numa tentativa: próximo toque cai no arquivo sozinho');
+
+// --- Interface: um botão só, sem abas nem passo a passo exposto ---
+const page = readFileSync(join(root, 'artifacts/meu-salao/src/pages/ContactImport.tsx'), 'utf8');
+assert((page.match(/Importar contatos/g) ?? []).length >= 1 && page.includes('onClick={handleImportClick}'),
+  'tela tem o botão único "Importar contatos" ligado à rota automática');
+assert(!page.includes('role="tablist"') && !page.includes('Importar da agenda')
+  && !page.includes('Escolher arquivo da agenda') && !page.includes('Ir para o arquivo'),
+  'sem abas Computador/iPhone/Android e sem botões concorrentes');
+assert(page.includes('como exportar?') && page.includes('showHelp &&'),
+  'ajuda de exportação só atrás do link discreto, escondida por padrão');
+assert(page.includes('Neste aparelho, escolha o arquivo de contatos exportado da agenda.'),
+  'frase curta sob o botão no caminho de arquivo');
+
+// --- Plataforma (só para a ajuda escondida) ---
+assert(client.detectPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)') === 'iphone', 'UA iPhone');
+assert(client.detectPlatform('Mozilla/5.0 (Linux; Android 14; SM-A175F)') === 'android', 'UA Android');
+assert(client.detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64)') === 'desktop', 'UA desktop');
+assert(client.detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X)', 5) === 'iphone', 'iPad como Mac com toque');
+
+// --- Decodificação de arquivo ---
+const latin1 = new Uint8Array([...'BEGIN:VCARD\r\nFN:Jo'].map((c) => c.charCodeAt(0)).concat([0xe3], [...'o\r\nEND:VCARD'].map((c) => c.charCodeAt(0))));
+assert(client.decodeContactsFile(latin1.buffer).includes('João'), 'arquivo ISO-8859-1 (Samsung/Outlook) decodifica');
+const utf16 = new Uint8Array([0xff, 0xfe, ...[...'FN:Ana'].flatMap((c) => [c.charCodeAt(0), 0])]);
+assert(client.decodeContactsFile(utf16.buffer).includes('FN:Ana'), 'arquivo UTF-16 (Outlook) decodifica');
+
+// --- Lotes .vcf: foto removida, >1000 dividido ---
+const withPhoto = 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana\r\nTEL;TYPE=CELL:11999990001\r\nPHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ\r\n aGVsbG8=\r\nEND:VCARD';
+const preparedPhoto = client.prepareVcfBatches(withPhoto);
+assert(preparedPhoto.strippedPhotos === 1 && !preparedPhoto.batches[0].includes('aGVsbG8'),
+  'PHOTO base64 removida antes de enviar');
+const many = Array.from({ length: 1001 }, (_, i) =>
+  `BEGIN:VCARD\r\nFN:Cliente ${i}\r\nTEL:1199999${String(i).padStart(4, '0')}\r\nEND:VCARD`).join('\r\n');
+const preparedMany = client.prepareVcfBatches(many);
+assert(preparedMany.totalCards === 1001 && preparedMany.batches.length === 2,
+  'agenda com 1001 contatos divide em lotes em vez de recusar');
+
+// --- CSV Google / Outlook ---
+const googleCsv = 'Name,Given Name,Family Name,Phone 1 - Value,E-mail 1 - Value\n"Ana Souza",Ana,Souza,+55 11 99999-0001,ana@exemplo.com';
+const fromGoogle = client.parseContactsCsv(googleCsv);
+assert(fromGoogle?.[0]?.name === 'Ana Souza' && fromGoogle[0].phones[0].includes('99999'),
+  'CSV do Google Contatos');
+const outlookCsv = 'Nome;Sobrenome;Celular;Endereço de email\nBia;Lima;11 98888-0002;bia@exemplo.com';
+const fromOutlook = client.parseContactsCsv(outlookCsv);
+assert(fromOutlook?.[0]?.name === 'Bia Lima' && fromOutlook[0].emails[0] === 'bia@exemplo.com',
+  'CSV do Outlook (ponto e vírgula, português)');
+assert(client.parseContactsCsv('foo,bar\n1,2') === null, 'CSV que não é agenda é recusado');
+
+// --- Parser vCard por origem + normalização ---
+const samples = {
+  google: 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Ana Souza\r\nN:Souza;Ana;;;\r\nTEL;TYPE=CELL:+55 11 99999-0001\r\nEMAIL;TYPE=INTERNET:ana@exemplo.com\r\nEND:VCARD',
+  icloud: 'BEGIN:VCARD\r\nVERSION:3.0\r\nN:Lima;Bia;;;\r\nFN:Bia Lima\r\nitem1.TEL;type=pref:011 98888-0002\r\nitem1.X-ABLabel:celular\r\nEND:VCARD',
+  samsung21: 'BEGIN:VCARD\r\nVERSION:2.1\r\nN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:;Jo=C3=A3o;;;\r\nTEL;CELL;VOICE:0 21 11 97777-0003\r\nEND:VCARD',
+  whatsapp: 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Cida\r\nTEL;type=CELL;type=VOICE;waid=5511966660004:+55 11 96666-0004\r\nEND:VCARD',
+  vcard4: 'BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Duda\r\nTEL;VALUE=uri;TYPE=cell:tel:+55-11-95555-0005;ext=9\r\nEND:VCARD',
+  antigo: 'BEGIN:VCARD\r\nVERSION:3.0\r\nFN:Eva\r\nTEL;TYPE=CELL:11 8444-0006\r\nEND:VCARD',
+};
+const parsed = Object.fromEntries(
+  Object.entries(samples).map(([k, v]) => [k, server.normalizeContact(server.parseVCardText(v).contacts[0])]),
+);
+assert(parsed.google.whatsapp === '11999990001' && parsed.google.email === 'ana@exemplo.com', 'vCard Google +55');
+assert(parsed.icloud.whatsapp === '11988880002', 'vCard iCloud item1.TEL com tronco 0');
+assert(parsed.samsung21.name === 'João' && parsed.samsung21.whatsapp === '11977770003',
+  'vCard Samsung 2.1 quoted-printable + código de operadora');
+assert(parsed.whatsapp.whatsapp === '11966660004', 'vCard compartilhado do WhatsApp (waid)');
+assert(parsed.vcard4.whatsapp === '11955550005', 'vCard 4.0 TEL VALUE=uri com ext');
+assert(parsed.antigo.whatsapp === '11984440006', 'celular antigo de 8 dígitos ganha o 9');
+
+// --- Dedupe continua ---
+const dup = server.classifyContacts(
+  [parsed.google, parsed.google],
+  [{ id: 1, name: 'Ana Souza', phone: null, whatsapp: '11999990001', email: null }],
+);
+assert(dup[0].status === 'duplicate' && dup[1].status === 'duplicate',
+  'dedupe contra existente e dentro do lote');
+
+rmSync(out, { recursive: true, force: true });
+console.log(`\n${passed}/${passed} PASS`);

@@ -1,0 +1,343 @@
+/**
+ * Importação de contatos — lógica de navegador (pura e testável).
+ *
+ * Realidade por navegador:
+ * - Chrome/Edge/Samsung Internet no Android: Contact Picker API
+ *   (`navigator.contacts.select`) com multi-select.
+ * - Chrome desktop, Firefox, Safari/iPhone: NÃO existe seletor nativo.
+ *   O caminho é o arquivo .vcf (ou .csv) exportado da agenda.
+ *
+ * Armadilhas corrigidas aqui:
+ * - Exigir `window.ContactsManager` escondia o seletor em navegadores
+ *   que expõem só `navigator.contacts`.
+ * - Pedir propriedade não suportada (ex.: 'email') faz o `select`
+ *   rejeitar com TypeError — consultamos `getProperties()` antes.
+ * - `accept=".vcf"` deixa o arquivo cinza/inescolhível no iOS e em
+ *   alguns Android: o input não restringe e validamos o conteúdo.
+ * - .vcf em ISO-8859-1/Windows-1252 (Samsung/Outlook) ou UTF-16
+ *   (Outlook) lido como UTF-8 virava nome quebrado.
+ * - Agenda com fotos embutidas estourava o limite da API: as linhas
+ *   PHOTO/LOGO são removidas no navegador antes de enviar.
+ * - Agenda com mais de 1000 contatos era recusada inteira: o arquivo
+ *   é dividido em lotes e as pré-visualizações são mescladas.
+ */
+
+export interface ContactsManagerLike {
+  select: (
+    props: string[],
+    opts: { multiple: boolean },
+  ) => Promise<{ name?: string[]; tel?: string[]; email?: string[] }[]>;
+  getProperties?: () => Promise<string[]>;
+}
+
+export type PickerSupport =
+  | { kind: 'available'; manager: ContactsManagerLike }
+  | { kind: 'insecure' }
+  | { kind: 'unsupported' };
+
+/** Detecta o Contact Picker sem exigir o construtor ContactsManager. */
+export function detectContactPicker(
+  nav: { contacts?: unknown } | undefined,
+  isSecureContext: boolean,
+): PickerSupport {
+  const manager = nav?.contacts as ContactsManagerLike | undefined;
+  if (manager && typeof manager.select === 'function') {
+    return { kind: 'available', manager };
+  }
+  if (!isSecureContext) return { kind: 'insecure' };
+  return { kind: 'unsupported' };
+}
+
+export type ImportRoute = 'native' | 'file';
+
+/**
+ * Rota automática do botão único "Importar contatos": o usuário não
+ * escolhe nada — com seletor nativo abre a agenda; sem ele (ou se o
+ * seletor falhou/bloqueou numa tentativa anterior), abre o arquivo.
+ */
+export function resolveImportRoute(
+  support: PickerSupport,
+  pickerGone = false,
+): ImportRoute {
+  return support.kind === 'available' && !pickerGone ? 'native' : 'file';
+}
+
+/** Propriedades pedidas ao seletor, filtradas pelo que ele suporta. */
+export async function pickerProperties(
+  manager: ContactsManagerLike,
+): Promise<string[]> {
+  const wanted = ['name', 'tel', 'email'];
+  try {
+    const supported = await manager.getProperties?.();
+    if (Array.isArray(supported) && supported.length > 0) {
+      const filtered = wanted.filter((p) => supported.includes(p));
+      if (filtered.includes('name') || filtered.includes('tel')) return filtered;
+    }
+  } catch {
+    /* getProperties falhou: tenta o conjunto padrão e o select decide */
+  }
+  return wanted;
+}
+
+export type PickerOutcome =
+  | { kind: 'picked'; contacts: { name: string; phones: string[]; emails: string[] }[] }
+  | { kind: 'empty' }
+  | { kind: 'cancelled' }
+  | { kind: 'blocked'; message: string }
+  | { kind: 'unsupported'; message: string };
+
+const VCF_HINT =
+  'Toque de novo em "Importar contatos" e escolha o arquivo de contatos exportado da agenda.';
+
+/** Traduz a rejeição do seletor nativo em resultado claro para a tela. */
+export function pickerErrorOutcome(error: unknown): PickerOutcome {
+  const name =
+    error && typeof error === 'object' && 'name' in error
+      ? String((error as { name: unknown }).name)
+      : '';
+  if (name === 'AbortError') return { kind: 'cancelled' };
+  if (name === 'NotAllowedError' || name === 'SecurityError') {
+    return {
+      kind: 'blocked',
+      message:
+        'O navegador bloqueou o acesso à agenda (permissão negada ou página fora de contexto seguro). ' +
+        VCF_HINT,
+    };
+  }
+  if (name === 'NotSupportedError' || name === 'TypeError') {
+    return {
+      kind: 'unsupported',
+      message: 'Este navegador não oferece o seletor de contatos. ' + VCF_HINT,
+    };
+  }
+  return {
+    kind: 'blocked',
+    message: 'Não foi possível abrir a agenda neste navegador. ' + VCF_HINT,
+  };
+}
+
+/** Abre o seletor nativo; nunca rejeita — o resultado diz o que houve. */
+export async function pickContacts(
+  manager: ContactsManagerLike,
+): Promise<PickerOutcome> {
+  try {
+    const props = await pickerProperties(manager);
+    let picked: { name?: string[]; tel?: string[]; email?: string[] }[];
+    try {
+      picked = await manager.select(props, { multiple: true });
+    } catch (first) {
+      // Propriedade não suportada apesar do getProperties: tenta o mínimo.
+      const name =
+        first && typeof first === 'object' && 'name' in first
+          ? String((first as { name: unknown }).name)
+          : '';
+      if (name !== 'TypeError' || props.length <= 2) throw first;
+      picked = await manager.select(['name', 'tel'], { multiple: true });
+    }
+    if (!picked || picked.length === 0) return { kind: 'empty' };
+    return {
+      kind: 'picked',
+      contacts: picked.map((c) => ({
+        name: (c.name ?? [])[0] ?? '',
+        phones: c.tel ?? [],
+        emails: c.email ?? [],
+      })),
+    };
+  } catch (error) {
+    return pickerErrorOutcome(error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Leitura do arquivo (.vcf / .csv) em qualquer codificação
+// ---------------------------------------------------------------------------
+
+/** Decodifica os bytes do arquivo: UTF-16 (BOM), UTF-8 ou Windows-1252. */
+export function decodeContactsFile(bytes: ArrayBuffer): string {
+  const view = new Uint8Array(bytes);
+  if (view.length >= 2 && view[0] === 0xff && view[1] === 0xfe) {
+    return new TextDecoder('utf-16le').decode(bytes);
+  }
+  if (view.length >= 2 && view[0] === 0xfe && view[1] === 0xff) {
+    return new TextDecoder('utf-16be').decode(bytes);
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    // Samsung/Outlook antigos exportam ISO-8859-1/Windows-1252.
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
+export interface PreparedVcf {
+  /** Lotes de texto .vcf prontos para a API (≤1000 cartões e ≤1,4M chars). */
+  batches: string[];
+  totalCards: number;
+  strippedPhotos: number;
+}
+
+const MAX_CARDS_PER_BATCH = 1000;
+const MAX_CHARS_PER_BATCH = 1_400_000;
+
+/**
+ * Prepara o texto .vcf: remove PHOTO/LOGO embutidas (base64 pesado que
+ * a importação ignora) e divide em lotes dentro dos limites da API.
+ */
+export function prepareVcfBatches(text: string): PreparedVcf {
+  const cards = text.match(/BEGIN:VCARD[\s\S]*?END:VCARD/gi) ?? [];
+  let strippedPhotos = 0;
+  const cleaned = cards.map((card) =>
+    card
+      .split(/\r\n|\r|\n/)
+      .filter((line, index, lines) => {
+        if (/^(item\d+\.)?(PHOTO|LOGO)[;:]/i.test(line)) {
+          strippedPhotos += 1;
+          return false;
+        }
+        // Continuação (folding) da foto removida também sai.
+        if (/^[ \t]/.test(line)) {
+          let prev = index - 1;
+          while (prev >= 0 && /^[ \t]/.test(lines[prev]!)) prev -= 1;
+          if (prev >= 0 && /^(item\d+\.)?(PHOTO|LOGO)[;:]/i.test(lines[prev]!)) {
+            return false;
+          }
+        }
+        return true;
+      })
+      .join('\r\n'),
+  );
+  const batches: string[] = [];
+  let current: string[] = [];
+  let currentChars = 0;
+  for (const card of cleaned) {
+    if (
+      current.length > 0 &&
+      (current.length >= MAX_CARDS_PER_BATCH ||
+        currentChars + card.length > MAX_CHARS_PER_BATCH)
+    ) {
+      batches.push(current.join('\r\n'));
+      current = [];
+      currentChars = 0;
+    }
+    current.push(card);
+    currentChars += card.length + 2;
+  }
+  if (current.length > 0) batches.push(current.join('\r\n'));
+  return { batches, totalCards: cards.length, strippedPhotos };
+}
+
+// ---------------------------------------------------------------------------
+// CSV (Google Contatos / Outlook no computador)
+// ---------------------------------------------------------------------------
+
+function parseCsvRows(text: string): string[][] {
+  const delimiter = (text.split(/\r?\n/)[0]?.match(/;/g)?.length ?? 0) >
+    (text.split(/\r?\n/)[0]?.match(/,/g)?.length ?? 0)
+    ? ';'
+    : ',';
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let quoted = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (quoted) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') { cell += '"'; i += 1; } else quoted = false;
+      } else cell += ch;
+    } else if (ch === '"') quoted = true;
+    else if (ch === delimiter) { row.push(cell); cell = ''; }
+    else if (ch === '\n') { row.push(cell); rows.push(row); row = []; cell = ''; }
+    else if (ch !== '\r') cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim()));
+}
+
+const NAME_HEADERS = ['name', 'nome', 'full name', 'nome completo', 'first name', 'given name'];
+const PHONE_HEADERS = ['phone', 'telefone', 'celular', 'whatsapp', 'mobile', 'tel'];
+const EMAIL_HEADERS = ['e-mail', 'email', 'e mail'];
+
+/** Converte CSV de contatos (Google/Outlook) em contatos crus, ou null. */
+export function parseContactsCsv(
+  text: string,
+): { name: string; phones: string[]; emails: string[] }[] | null {
+  const rows = parseCsvRows(text.replace(/^\uFEFF/, ''));
+  if (rows.length < 2) return null;
+  const headers = rows[0]!.map((h) =>
+    h.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''),
+  );
+  const find = (options: string[], exclude: number[] = []) =>
+    headers.findIndex(
+      (h, i) => !exclude.includes(i) && options.some((o) => h === o || h.startsWith(o)),
+    );
+  const nameIdx = find(NAME_HEADERS);
+  if (nameIdx < 0) return null;
+  // Só junta sobrenome quando a coluna de nome é só o primeiro nome
+  // (Google CSV traz "Name" completo E Given/Family separados).
+  const nameIsFirstOnly = /first|given|primeiro/.test(headers[nameIdx]!);
+  const familyIdx = nameIsFirstOnly
+    ? find(['last name', 'family name', 'sobrenome'], [nameIdx])
+    : find(['sobrenome'], [nameIdx]);
+  const phoneIdxs = headers
+    .map((h, i) => (PHONE_HEADERS.some((o) => h.includes(o)) ? i : -1))
+    .filter((i) => i >= 0);
+  const emailIdxs = headers
+    .map((h, i) => (EMAIL_HEADERS.some((o) => h.includes(o)) ? i : -1))
+    .filter((i) => i >= 0);
+  if (phoneIdxs.length === 0 && emailIdxs.length === 0) return null;
+  return rows.slice(1).map((row) => ({
+    name: [row[nameIdx], familyIdx >= 0 ? row[familyIdx] : '']
+      .map((v) => (v ?? '').trim())
+      .filter(Boolean)
+      .join(' '),
+    phones: phoneIdxs.map((i) => (row[i] ?? '').trim()).filter(Boolean),
+    emails: emailIdxs.map((i) => (row[i] ?? '').trim()).filter(Boolean),
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Plataforma para o passo a passo
+// ---------------------------------------------------------------------------
+
+export type Platform = 'iphone' | 'android' | 'desktop';
+
+export function detectPlatform(userAgent: string, maxTouchPoints = 0): Platform {
+  if (/iPhone|iPad|iPod/i.test(userAgent)) return 'iphone';
+  // iPad moderno se apresenta como Mac com toque.
+  if (/Macintosh/i.test(userAgent) && maxTouchPoints > 1) return 'iphone';
+  if (/Android/i.test(userAgent)) return 'android';
+  return 'desktop';
+}
+
+export const EXPORT_STEPS: Record<Platform, { title: string; steps: string[] }> = {
+  iphone: {
+    title: 'Exportar a agenda no iPhone',
+    steps: [
+      'Abra o app Contatos e toque em Listas (canto superior esquerdo).',
+      'Pressione e segure a lista que quer exportar e toque em Exportar.',
+      'Marque os campos (nome, telefone e e-mail) e toque em OK.',
+      'Salve o arquivo .vcf em Arquivos e depois escolha ele aqui embaixo.',
+      'Alternativa no computador: icloud.com/contatos → engrenagem → Exportar vCard.',
+    ],
+  },
+  android: {
+    title: 'Exportar a agenda no Android',
+    steps: [
+      'Abra o app Contatos (Google) e toque no menu ☰.',
+      'Toque em Configurações → Exportar.',
+      'Escolha a conta e confirme: um arquivo .vcf é salvo no aparelho.',
+      'Volte aqui e escolha esse arquivo embaixo.',
+      'Samsung: Contatos → ☰ → Gerenciar contatos → Exportar → Memória interna.',
+    ],
+  },
+  desktop: {
+    title: 'Exportar a agenda no computador',
+    steps: [
+      'Google Contatos (contacts.google.com): menu Exportar → vCard (para iOS Contatos) ou Google CSV.',
+      'iCloud: icloud.com/contatos → engrenagem → Exportar vCard.',
+      'Outlook: Pessoas → Gerenciar → Exportar contatos (CSV).',
+      'Depois escolha o arquivo baixado aqui embaixo — .vcf e .csv funcionam.',
+    ],
+  },
+};
