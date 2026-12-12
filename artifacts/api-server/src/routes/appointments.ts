@@ -409,7 +409,7 @@ async function createAppointment(
       durationMinutes: effective.durationMinutes,
       bufferMinutes: effective.bufferMinutes,
       policy,
-      force: input.source !== 'cliente' && input.force === true,
+      force: input.source === 'admin' && input.force === true,
     });
 
     // Pacote de serviços: se a cliente tem pacote ativo cobrindo o
@@ -1044,6 +1044,9 @@ appointmentsRouter.post(
       if (body.promotionId != null) {
         throw forbidden('Promoção no agendamento manual é só com a administração.');
       }
+      if (body.force === true) {
+        throw forbidden('Encaixe forçado (force) é só com a administração.');
+      }
     }
     const { appointment: created, packageLinked, packageNotice, cancellationPolicyNotice } =
       await createAppointment({
@@ -1155,10 +1158,11 @@ appointmentsRouter.patch(
           body.professionalId !== req.linkedProfessional.id) ||
         body.priceCents !== undefined ||
         body.discountCents !== undefined ||
-        body.promotionId !== undefined
+        body.promotionId !== undefined ||
+        body.force === true
       ) {
         throw forbidden(
-          'Na sua agenda você remarca e anota; preço, desconto e troca de profissional são da administração.',
+          'Na sua agenda você remarca e anota; preço, desconto, encaixe forçado e troca de profissional são da administração.',
         );
       }
     }
