@@ -142,6 +142,24 @@ CREATE INDEX IF NOT EXISTS clients_email_idx ON clients (email);
 CREATE INDEX IF NOT EXISTS clients_whatsapp_idx ON clients (whatsapp);
 CREATE INDEX IF NOT EXISTS clients_birth_date_idx ON clients (birth_date);
 
+-- Vínculo conta nova ↔ ficha pré-cadastrada só com verificação de
+-- e-mail ou confirmação do admin (auditoria 2026-12-12, A1).
+CREATE TABLE IF NOT EXISTS client_link_requests (
+  id serial PRIMARY KEY,
+  user_id integer NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+  client_id integer NOT NULL REFERENCES clients (id) ON DELETE CASCADE,
+  token_hash text NOT NULL UNIQUE,
+  status text NOT NULL DEFAULT 'pending',
+  expires_at timestamptz NOT NULL,
+  resolved_at timestamptz,
+  resolved_by integer REFERENCES users (id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS client_link_requests_user_idx ON client_link_requests (user_id);
+CREATE INDEX IF NOT EXISTS client_link_requests_client_idx ON client_link_requests (client_id);
+CREATE INDEX IF NOT EXISTS client_link_requests_status_idx ON client_link_requests (status);
+
 CREATE TABLE IF NOT EXISTS professionals (
   id serial PRIMARY KEY,
   user_id integer UNIQUE REFERENCES users (id) ON DELETE SET NULL,
