@@ -232,6 +232,44 @@ export const clientsTable = pgTable(
   ],
 );
 
+/**
+ * Pedido de vínculo conta nova ↔ ficha pré-cadastrada (auditoria
+ * 2026-12-12, A1): cadastro público NUNCA herda a ficha só pelo e-mail.
+ * O vínculo só acontece após verificação de posse do e-mail (token
+ * enviado para ele) ou confirmação do admin. Enquanto pendente, a
+ * conta usa a própria ficha nova, sem acesso ao histórico da antiga.
+ */
+export const clientLinkRequestsTable = pgTable(
+  'client_link_requests',
+  {
+    id: id(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => usersTable.id, { onDelete: 'cascade' }),
+    clientId: integer('client_id')
+      .notNull()
+      .references(() => clientsTable.id, { onDelete: 'cascade' }),
+    // Só o hash do token de verificação (como password_resets).
+    tokenHash: text('token_hash').notNull().unique(),
+    status: text('status')
+      .$type<'pending' | 'approved' | 'rejected'>()
+      .notNull()
+      .default('pending'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    resolvedBy: integer('resolved_by').references(() => usersTable.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (t) => [
+    index('client_link_requests_user_idx').on(t.userId),
+    index('client_link_requests_client_idx').on(t.clientId),
+    index('client_link_requests_status_idx').on(t.status),
+  ],
+);
+
 export const professionalsTable = pgTable(
   'professionals',
   {
