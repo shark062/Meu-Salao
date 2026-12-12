@@ -208,6 +208,96 @@ function MustChangePasswordGate() {
   );
 }
 
+/**
+ * Vínculo conta ↔ cadastro prévio do salão aguardando confirmação.
+ * Caminho principal automático: código de 6 dígitos enviado ao e-mail
+ * da ficha; ao confirmar, o histórico aparece sem aprovação manual.
+ * Sem e-mail configurado no salão, avisa com clareza (nada simulado).
+ */
+function ClientLinkBanner() {
+  const { user } = useAuth();
+  const [status, setStatus] = useState<{ pending: boolean; emailConfigured: boolean } | null>(null);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    if (!user || user.role !== 'client') { setStatus(null); return; }
+    let alive = true;
+    api<{ pending: boolean; emailConfigured: boolean }>('/api/auth/client-link/status')
+      .then((r) => { if (alive) setStatus(r); })
+      .catch(() => { if (alive) setStatus(null); });
+    return () => { alive = false; };
+  }, [user]);
+
+  if (!status?.pending) return null;
+
+  const confirm = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true); setError(''); setMessage('');
+    try {
+      await api('/api/auth/client-link/confirm', { method: 'POST', body: { code: code.trim() } });
+      window.sessionStorage.removeItem('pendingClientLink');
+      window.location.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível confirmar. Tente de novo.');
+    } finally { setBusy(false); }
+  };
+  const resend = async () => {
+    setBusy(true); setError(''); setMessage('');
+    try {
+      const r = await api<{ sent: boolean; emailConfigured: boolean }>(
+        '/api/auth/client-link/resend', { method: 'POST' });
+      setMessage(r.sent
+        ? 'Enviamos um novo código para o seu e-mail. Confira também a caixa de spam.'
+        : 'O envio automático de e-mail ainda não está configurado neste salão.');
+      if (!r.emailConfigured) setStatus({ pending: true, emailConfigured: false });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Não foi possível reenviar agora.');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <div className="glass !p-4 mb-5" role="status">
+      <p className="font-semibold">Confirme seu cadastro no salão</p>
+      {status.emailConfigured ? (
+        <>
+          <p className="text-muted text-sm mt-1">
+            Você já tinha um cadastro no salão com este e-mail. Enviamos um código de
+            6 dígitos para ele — digite abaixo e seu histórico aparece aqui na hora,
+            sem precisar esperar aprovação.
+          </p>
+          <form onSubmit={confirm} className="flex flex-wrap items-end gap-2 mt-3">
+            <label className="flex flex-col gap-1 text-sm">
+              Código do e-mail
+              <input className="input-glass !w-40 text-center tracking-[.3em]" inputMode="numeric"
+                autoComplete="one-time-code" maxLength={6} required value={code}
+                onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+                placeholder="000000" aria-label="Código de confirmação de 6 dígitos" />
+            </label>
+            <button type="submit" className="btn-gold !min-h-11" disabled={busy || code.length !== 6}>
+              {busy ? 'Confirmando…' : 'Confirmar e vincular'}
+            </button>
+            <button type="button" className="btn-ghost !min-h-11" disabled={busy} onClick={() => void resend()}>
+              Reenviar código
+            </button>
+          </form>
+        </>
+      ) : (
+        <p className="text-muted text-sm mt-1">
+          Você já tinha um cadastro no salão com este e-mail, mas o envio automático
+          de confirmação ainda não está configurado aqui — por isso nenhum código foi
+          enviado. Fale com a gente pelo WhatsApp ou na próxima visita para vincular
+          seu histórico. Sua conta já funciona normalmente enquanto isso.
+        </p>
+      )}
+      {message && <p className="text-sm mt-2">{message}</p>}
+      {error && <p className="text-sm mt-2" role="alert">{error}</p>}
+    </div>
+  );
+}
+
 function Shell() {
   const { user, loading, logout, salon, salonName } = useAuth();
   const [view, setView] = useState('inicio');
@@ -469,20 +559,7 @@ function Shell() {
       )}
 
       <main className="max-w-6xl mx-auto px-3 sm:px-5 py-5 pb-16">
-        {window.sessionStorage.getItem('pendingClientLink') && (
-          <div className="glass !p-4 mb-5" role="status">
-            <p className="font-semibold">Seu cadastro no salão está aguardando confirmação</p>
-            <p className="text-muted text-sm mt-1">
-              {window.sessionStorage.getItem('pendingClientLink') === 'email'
-                ? 'Enviamos um link de confirmação para o seu e-mail. Ao confirmar, seu histórico no salão aparece aqui.'
-                : 'Para proteger seus dados, o salão precisa confirmar o vínculo da sua conta com seu cadastro. Fale com a gente pelo WhatsApp ou na próxima visita.'}
-            </p>
-            <button type="button" className="btn-ghost !min-h-11 mt-3"
-              onClick={() => { window.sessionStorage.removeItem('pendingClientLink'); window.location.reload(); }}>
-              Entendi
-            </button>
-          </div>
-        )}
+        <ClientLinkBanner />
         <Suspense fallback={<Loading />}>{content}</Suspense>
       </main>
       <Suspense fallback={null}><PhotoPrompt /></Suspense>

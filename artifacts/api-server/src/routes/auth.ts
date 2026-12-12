@@ -26,9 +26,20 @@ import {
   forbidden,
   isUniqueViolation,
   serviceUnavailable,
+  tooManyRequests,
   unauthorized,
 } from '../lib/errors.js';
-import { approveLinkByToken, createLinkRequest } from '../lib/client-link.js';
+import {
+  LINK_RESEND_COOLDOWN_MS,
+  approveLinkByCode,
+  approveLinkByToken,
+  createLinkRequest,
+  markLinkEmailSent,
+  pendingLinkRequest,
+  rotateLinkSecrets,
+  sendLinkVerificationEmail,
+  type LinkSecrets,
+} from '../lib/client-link.js';
 import { appBaseUrl, isEmailConfigured, sendEmail } from '../lib/mailer.js';
 import { publicUser } from '../lib/serialize.js';
 import { AUTH_NOT_CONFIGURED_MESSAGE, clientIp, createSession } from '../lib/session.js';
@@ -76,6 +87,23 @@ const registerLimiter = rateLimit({
 });
 const passwordLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: rateLimitMessage,
+});
+// Confirmação de vínculo por código: limite próprio (o de senha é
+// apertado demais para digitar código + reenviar). A trava real do
+// código é por pedido: 5 tentativas e ele é invalidado.
+const linkConfirmLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: rateLimitMessage,
+});
+const linkResendLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
   limit: 10,
   standardHeaders: true,
   legacyHeaders: false,
@@ -134,7 +162,7 @@ authRouter.post(
     const passwordHash = await hashPassword(body.password);
     let user;
     let pendingLinkClientId: number | null = null;
-    let linkToken: string | null = null;
+    let linkSecrets: LinkSecrets | null = null;
     try {
       user = await db.transaction(async (tx) => {
         const [created] = await tx
@@ -180,7 +208,7 @@ authRouter.post(
           .limit(2);
         if (candidates.length === 1) {
           pendingLinkClientId = candidates[0]!.id;
-          linkToken = await createLinkRequest(tx, created.id, pendingLinkClientId);
+          linkSecrets = await createLinkRequest(tx, created.id, pendingLinkClientId);
         }
         return created;
       });
@@ -189,28 +217,26 @@ authRouter.post(
       throw err;
     }
 
-    // Token de verificação vai PARA o e-mail da ficha: só quem tem
-    // acesso à caixa de entrada consegue concluir o vínculo.
+    // Código + link de verificação vão PARA o e-mail da ficha: só quem
+    // tem acesso à caixa de entrada conclui o vínculo (automático,
+    // sem aprovação manual). O envio é aguardado para a resposta ser
+    // honesta: linkVerificationSent só é true se o SMTP aceitou.
+    // Sem SMTP configurado, nada é simulado — o pedido fica pendente
+    // e o app avisa a cliente (reenvio quando o e-mail for conectado,
+    // ou confirmação do admin como alternativa).
     let linkVerificationSent = false;
-    if (linkToken && isEmailConfigured()) {
-      const base = appBaseUrl();
-      const link = base
-        ? `${base}/?vincular=${encodeURIComponent(linkToken)}`
-        : `/?vincular=${encodeURIComponent(linkToken)}`;
-      void sendEmail(
-        body.email,
-        'Confirme seu cadastro — Erides Souza Estúdio',
-        [
-          `Olá, ${body.name}.`,
-          '',
-          'Você criou uma conta no Erides Souza Estúdio e já tinha um cadastro no salão com este e-mail.',
-          'Para vincular sua conta ao seu histórico no salão, confirme que este e-mail é seu:',
-          link,
-          '',
-          'O link vale por 7 dias. Se não foi você, ignore este e-mail — nada será vinculado.',
-        ].join('\n'),
-      );
-      linkVerificationSent = true;
+    const linkEmailConfigured = isEmailConfigured();
+    if (linkSecrets && pendingLinkClientId != null) {
+      const result = await sendLinkVerificationEmail({
+        name: body.name,
+        email: body.email,
+        secrets: linkSecrets,
+      });
+      linkVerificationSent = result.sent;
+      if (result.sent) {
+        const pending = await pendingLinkRequest(user.id);
+        if (pending) await markLinkEmailSent(pending.id);
+      }
     }
 
     const token = await createSession(req, user);
@@ -227,6 +253,7 @@ authRouter.post(
       user: publicUser(user),
       pendingClientLink: pendingLinkClientId != null,
       linkVerificationSent,
+      linkEmailConfigured,
     });
   }),
 );
@@ -267,6 +294,99 @@ authRouter.post(
       ip: clientIp(req),
     });
     res.json({ ok: true, clientId });
+  }),
+);
+
+// Estado do vínculo pendente da conta logada — o app mostra o aviso
+// com campo de código (confirmação automática) ou, sem SMTP, explica
+// que o envio automático ainda não está configurado.
+authRouter.get(
+  '/client-link/status',
+  requireAuth,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const pending = await pendingLinkRequest(me.id);
+    res.json({
+      pending: pending != null,
+      emailConfigured: isEmailConfigured(),
+      codeExpiresAt: pending?.codeExpiresAt?.toISOString() ?? null,
+      canResendAt: pending?.codeSentAt
+        ? new Date(pending.codeSentAt.getTime() + LINK_RESEND_COOLDOWN_MS).toISOString()
+        : null,
+    });
+  }),
+);
+
+const confirmLinkCodeSchema = z.object({
+  code: z
+    .string({ message: 'Informe o código de 6 dígitos.' })
+    .trim()
+    .regex(/^\d{6}$/, 'Informe o código de 6 dígitos enviado ao seu e-mail.'),
+});
+
+// Confirmação automática: cliente logada digita o código recebido no
+// e-mail da ficha e o vínculo fecha sozinho.
+authRouter.post(
+  '/client-link/confirm',
+  requireAuth,
+  linkConfirmLimiter,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const body = parseBody(confirmLinkCodeSchema, req);
+    const { clientId } = await approveLinkByCode(me.id, body.code);
+    await logAudit({
+      userId: me.id,
+      action: 'auth.client_link_verified',
+      entity: 'clients',
+      entityId: clientId,
+      metadata: { method: 'code' },
+      ip: clientIp(req),
+    });
+    res.json({ ok: true, clientId });
+  }),
+);
+
+// Reenvio do código/link para o e-mail da conta (que é o da ficha).
+// Rotaciona os segredos: código/link anteriores deixam de valer.
+authRouter.post(
+  '/client-link/resend',
+  requireAuth,
+  linkResendLimiter,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const pending = await pendingLinkRequest(me.id);
+    if (!pending) {
+      throw badRequest('Nenhum vínculo aguardando confirmação nesta conta.');
+    }
+    if (!isEmailConfigured()) {
+      // Honesto: sem SMTP não há envio; o pedido continua pendente.
+      res.json({ ok: true, sent: false, emailConfigured: false });
+      return;
+    }
+    if (
+      pending.codeSentAt &&
+      Date.now() - pending.codeSentAt.getTime() < LINK_RESEND_COOLDOWN_MS
+    ) {
+      throw tooManyRequests(
+        'Código enviado há pouco. Aguarde um minuto antes de pedir outro.',
+      );
+    }
+    const secrets = await rotateLinkSecrets(pending.id);
+    const result = await sendLinkVerificationEmail({
+      name: me.name,
+      email: me.email,
+      secrets,
+    });
+    if (result.sent) await markLinkEmailSent(pending.id);
+    await logAudit({
+      userId: me.id,
+      action: 'auth.client_link_resend',
+      entity: 'clients',
+      entityId: pending.clientId,
+      metadata: { sent: result.sent },
+      ip: clientIp(req),
+    });
+    res.json({ ok: true, sent: result.sent, emailConfigured: true });
   }),
 );
 
