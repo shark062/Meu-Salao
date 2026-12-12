@@ -14,8 +14,9 @@
 // 3. Agendamento manual: admin p/ cliente existente e nova; conflito
 //    recusado (inclusive no encaixe); profissional só na agenda dela e
 //    só p/ clientes que já atendeu ou nova; cliente nunca.
-// 4. Cliente manual que se cadastra depois com o mesmo e-mail herda o
-//    histórico (sem duplicar cadastro).
+// 4. Cliente manual que se cadastra depois com o mesmo e-mail NÃO herda
+//    a ficha sem verificação (auditoria 2026-12-12, A1): vínculo fica
+//    pendente e só após confirmação do admin o histórico aparece.
 // 5. Front: menu da cliente sem itens admin, guarda de view/hash,
 //    menu da profissional sem financeiro/configurações.
 import { PGlite } from '@electric-sql/pglite';
@@ -341,12 +342,29 @@ try {
     : [...(myAppts.data?.upcoming ?? []), ...(myAppts.data?.history ?? [])];
   const searchNova = await req('GET', '/admin/clients?q=nova.manual@teste.com', { token: tokAdmin });
   const novaRows = Array.isArray(searchNova.data) ? searchNova.data : [];
-  check('cadastro posterior com mesmo e-mail herda histórico, sem duplicar cliente',
+  check('A1: cadastro com mesmo e-mail não herda ficha sem verificação',
     novaConta.status === 201 && novaConta.data.user.role === 'client' &&
-    myRows.some((a) => Number(a.id) === Number(manualNew.data.id)) &&
-    novaRows.length === 1 && Number(novaRows[0].id) === Number(manualNew.data.clientId) &&
-    novaRows[0].userId != null,
-    `reg=${novaConta.status} appts=${myRows.length} clients=${novaRows.length}`);
+    novaConta.data.pendingClientLink === true &&
+    !myRows.some((a) => Number(a.id) === Number(manualNew.data.id)),
+    `reg=${novaConta.status} appts=${myRows.length} pending=${novaConta.data.pendingClientLink}`);
+  const linkReqs = await req('GET', '/admin/client-link-requests', { token: tokAdmin });
+  const linkReq = (linkReqs.data ?? []).find(
+    (r) => Number(r.clientId) === Number(manualNew.data.clientId));
+  const approve = linkReq
+    ? await req('POST', `/admin/client-link-requests/${linkReq.id}/approve`, { token: tokAdmin, body: {} })
+    : { status: 0 };
+  const myApptsAfter = await req('GET', '/me/appointments?scope=todos', { token: novaConta.data?.token });
+  const myRowsAfter = Array.isArray(myApptsAfter.data) ? myApptsAfter.data
+    : [...(myApptsAfter.data?.upcoming ?? []), ...(myApptsAfter.data?.history ?? [])];
+  const searchNovaAfter = await req('GET', '/admin/clients?q=nova.manual@teste.com', { token: tokAdmin });
+  const novaRowsAfter = Array.isArray(searchNovaAfter.data) ? searchNovaAfter.data : [];
+  check('A1: após confirmação do admin, histórico aparece sem duplicar cliente',
+    approve.status === 200 &&
+    myRowsAfter.some((a) => Number(a.id) === Number(manualNew.data.id)) &&
+    novaRowsAfter.length === 1 &&
+    Number(novaRowsAfter[0].id) === Number(manualNew.data.clientId) &&
+    novaRowsAfter[0].userId != null,
+    `approve=${approve.status} appts=${myRowsAfter.length} clients=${novaRowsAfter.length}`);
 
   /* 7) admin mantém acesso total + desativar acesso da profissional */
   const adminSamples = [];
