@@ -18,6 +18,7 @@ export const notFound = (message = 'Recurso não encontrado.') => new ApiError(4
 export const conflict = (message: string) => new ApiError(409, message);
 export const unprocessable = (message: string) => new ApiError(422, message);
 export const serviceUnavailable = (message: string) => new ApiError(503, message);
+export const tooManyRequests = (message: string) => new ApiError(429, message);
 
 /** Wrapper para handlers async: encaminha rejeições ao error handler. */
 import type { NextFunction, Request, RequestHandler, Response } from 'express';

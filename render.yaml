@@ -29,6 +29,20 @@ services:
         sync: false
       - key: SEED_ADMIN_PASSWORD
         sync: false
+      # E-mail do salão (confirmação automática de vínculo, recuperação
+      # de senha e avisos): preencher no painel, nunca neste arquivo.
+      # Passo a passo em docs/EMAIL-SMTP.md. Sem estas variáveis, o
+      # app avisa que o envio automático não está configurado.
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
 
   - type: web
     name: meu-salao

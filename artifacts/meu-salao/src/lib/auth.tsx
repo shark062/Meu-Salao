@@ -7,7 +7,7 @@ interface AuthCtx {
   salon: SalonSettings;
   salonName: string;
   login: (email: string, password: string) => Promise<User>;
-  register: (body: Record<string, unknown>) => Promise<User & { pendingClientLink?: boolean; linkVerificationSent?: boolean }>;
+  register: (body: Record<string, unknown>) => Promise<User & { pendingClientLink?: boolean; linkVerificationSent?: boolean; linkEmailConfigured?: boolean }>;
   logout: () => Promise<void>;
   setUser: (u: User) => void;
   reloadSalon: () => Promise<void>;
@@ -42,10 +42,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const register = useCallback(async (body: Record<string, unknown>) => {
-    const r = await api<{ token: string; user: User; pendingClientLink?: boolean; linkVerificationSent?: boolean }>(
+    const r = await api<{ token: string; user: User; pendingClientLink?: boolean; linkVerificationSent?: boolean; linkEmailConfigured?: boolean }>(
       '/api/auth/register', { method: 'POST', body });
     setToken(r.token); setUserState(r.user);
-    return { ...r.user, pendingClientLink: r.pendingClientLink, linkVerificationSent: r.linkVerificationSent };
+    return { ...r.user, pendingClientLink: r.pendingClientLink, linkVerificationSent: r.linkVerificationSent, linkEmailConfigured: r.linkEmailConfigured };
   }, []);
 
   const logout = useCallback(async () => {
