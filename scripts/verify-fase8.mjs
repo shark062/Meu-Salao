@@ -9,7 +9,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 
 const API_PORT = 18097;
 const DB_PORT = 15447;
@@ -957,15 +957,30 @@ try {
 
   // ---- Backup + restore em banco descartável ----
   const backupRes = await req('POST', '/admin/backup', { token: tokAdmin, body: { password: 'senha-admin-teste-123' } });
-  const backup = backupRes.data;
+  // Backup sai criptografado (v2, auditoria 2026-12-12 M4): o teste
+  // abre com a senha do admin para conferir manifesto/tabelas; o
+  // arquivo enviado ao restore é o envelope criptografado.
+  const envelope = backupRes.data;
+  const decryptForTest = (env, password) => {
+    const key = scryptSync(password, Buffer.from(env.kdf.salt, 'base64'), 32,
+      { N: env.kdf.N, r: env.kdf.r, p: env.kdf.p, maxmem: 128 * 1024 * 1024 });
+    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(env.cipher.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(env.cipher.tag, 'base64'));
+    return JSON.parse(Buffer.concat([
+      decipher.update(Buffer.from(env.cipher.data, 'base64')), decipher.final(),
+    ]).toString('utf8'));
+  };
+  const backup = decryptForTest(envelope, 'senha-admin-teste-123');
   const canonical = (v) => {
     if (v === null || typeof v !== 'object') return JSON.stringify(v) ?? 'null';
     if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
     return `{${Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, x]) => `${JSON.stringify(k)}:${canonical(x)}`).join(',')}}`;
   };
-  const backupText = JSON.stringify(backup);
-  check('backup versionado com manifesto/checksum, sem hash/sessões/tokens/push',
-    backupRes.status === 200 && backup.format === 'meu-salao-backup' && backup.version === 1 &&
+  const backupText = JSON.stringify(envelope);
+  check('backup criptografado v2 (sem dado em texto puro) + manifesto/checksum, sem hash/sessões/tokens/push',
+    backupRes.status === 200 && envelope.format === 'meu-salao-backup' && envelope.version === 2 &&
+    envelope.encrypted === true && !backupText.includes('Maria Clara') &&
+    !backupText.includes('maria@teste.com') && backup.version === 1 &&
     backup.manifest.sha256 === createHash('sha256').update(canonical(backup.tables)).digest('hex') &&
     backup.manifest.tables.clients.rows === backup.tables.clients.length &&
     !backup.tables.users.some((u) => 'password_hash' in u) && !backup.tables.sessions && !backup.tables.push_subscriptions &&
@@ -979,11 +994,11 @@ try {
   inst2 = await startInstance(API2_PORT, DB2_PORT);
   check('instância destino sobe vazia', await waitFor(`${BASE2}/healthz`), inst2.log().slice(-300));
   const tokAdmin2 = (await req('POST', '/auth/login', { base: BASE2, body: { email: 'admin@meusalao.test', password: 'senha-admin-teste-123' } })).data?.token;
-  const restoreWrongConfirm = await req('POST', '/admin/backup/restore', { base: BASE2, token: tokAdmin2, body: { backup, confirmation: 'restaurar', password: 'senha-admin-teste-123' } });
+  const restoreWrongConfirm = await req('POST', '/admin/backup/restore', { base: BASE2, token: tokAdmin2, body: { backup: envelope, confirmation: 'restaurar', password: 'senha-admin-teste-123' } });
   const tampered = JSON.parse(backupText);
-  tampered.tables.clients[0].name = 'Adulterado';
+  tampered.cipher.data = (tampered.cipher.data[0] === 'A' ? 'B' : 'A') + tampered.cipher.data.slice(1);
   const restoreTampered = await req('POST', '/admin/backup/restore', { base: BASE2, token: tokAdmin2, body: { backup: tampered, confirmation: 'RESTAURAR', password: 'senha-admin-teste-123' } });
-  const restore = await req('POST', '/admin/backup/restore', { base: BASE2, token: tokAdmin2, body: { backup, confirmation: 'RESTAURAR', password: 'senha-admin-teste-123' } });
+  const restore = await req('POST', '/admin/backup/restore', { base: BASE2, token: tokAdmin2, body: { backup: envelope, confirmation: 'RESTAURAR', password: 'senha-admin-teste-123' } });
   check('restore: confirmação errada 400, checksum adulterado 400, válido restaura tudo',
     restoreWrongConfirm.status === 400 && restoreTampered.status === 400 && restore.status === 200 &&
     restore.data.totalRows === backup.manifest.totalRows && restore.data.passwordsKept === 1 &&
@@ -1002,7 +1017,7 @@ try {
     JSON.stringify({ counts2, finSum2, finSum1 }));
   const admin2Relogin = await req('POST', '/auth/login', { base: BASE2, body: { email: 'admin@meusalao.test', password: 'senha-admin-teste-123' } });
   const mariaLoginRestored = await req('POST', '/auth/login', { base: BASE2, body: { email: 'maria@teste.com', password: 'senha-maria-123' } });
-  const restoreAgain = await req('POST', '/admin/backup/restore', { base: BASE2, token: admin2Relogin.data?.token, body: { backup, confirmation: 'RESTAURAR', password: 'senha-admin-teste-123' } });
+  const restoreAgain = await req('POST', '/admin/backup/restore', { base: BASE2, token: admin2Relogin.data?.token, body: { backup: envelope, confirmation: 'RESTAURAR', password: 'senha-admin-teste-123' } });
   check('admin que restaurou mantém senha; demais precisam redefinir; restore por cima de dados recusado 409',
     admin2Relogin.status === 200 && mariaLoginRestored.status === 401 && restoreAgain.status === 409,
     [admin2Relogin, mariaLoginRestored, restoreAgain].map((r) => r.status).join(','));
