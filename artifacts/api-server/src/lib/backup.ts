@@ -20,15 +20,17 @@
  *   Após restaurar, todo mundo faz login de novo e reativa o push.
  * - O restante (domínio + configurações + auditoria + fila) entra inteiro,
  *   inclusive PDFs/assinaturas/fotos em base64 que vivem no banco.
- *   Por conter dado pessoal (inclusive anamnese), o arquivo deve ser
- *   guardado CRIPTOGRAFADO fora do servidor — ver docs/BACKUP-E-RECUPERACAO.md.
+ *   Por conter dado pessoal (inclusive anamnese), o arquivo baixado
+ *   sai CRIPTOGRAFADO (AES-256-GCM, chave derivada da senha do admin
+ *   via scrypt — auditoria 2026-12-12, M4). Formato v1 em texto puro
+ *   só é aceito na restauração, para backups antigos.
  *
  * Restauração: transacional, com verificação de checksum e recusa de
  * destino com dados reais (só aceita banco recém-criado/semeado). Nunca
  * apaga produção silenciosamente: havendo clientes/agendamentos/
  * financeiro/etc. ou mais de um usuário, recusa com 409.
  */
-import { createHash } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 import { db } from '@workspace/db';
 import { sql } from 'drizzle-orm';
 import { hashPassword, randomToken } from './auth.js';
@@ -36,6 +38,7 @@ import { badRequest, conflict } from './errors.js';
 
 export const BACKUP_FORMAT = 'meu-salao-backup';
 export const BACKUP_VERSION = 1;
+export const BACKUP_ENCRYPTED_VERSION = 2;
 
 /** Tabelas incluídas, em ordem segura de FK para inserção. */
 export const BACKUP_TABLES = [
@@ -88,6 +91,7 @@ export const BACKUP_EXCLUDED_TABLES: Record<string, string> = {
   sessions: 'sessões revogáveis (hash de token): todos fazem login de novo após restaurar',
   password_resets: 'tokens de redefinição de senha (hash): pedidos antigos não valem após restaurar',
   push_subscriptions: 'chaves de inscrição push do aparelho: reativar o push após restaurar',
+  client_link_requests: 'tokens de verificação de vínculo (hash): pedidos pendentes não valem após restaurar',
 };
 
 /** Colunas removidas do backup mesmo em tabelas incluídas. */
@@ -167,6 +171,79 @@ export async function createBackup(): Promise<BackupFile> {
     },
     tables,
   };
+}
+
+/** Envelope criptografado do backup baixado (versão 2). */
+export interface EncryptedBackupFile {
+  format: string;
+  version: number;
+  encrypted: true;
+  generatedAt: string;
+  manifestSummary: { totalRows: number };
+  kdf: { name: 'scrypt'; N: number; r: number; p: number; salt: string };
+  cipher: { name: 'aes-256-gcm'; iv: string; tag: string; data: string };
+}
+
+function backupKey(password: string, salt: Buffer, N: number, r: number, p: number): Buffer {
+  return scryptSync(password, salt, 32, { N, r, p, maxmem: 128 * 1024 * 1024 });
+}
+
+/** Criptografa o backup com a senha do admin (a mesma do step-up). */
+export function encryptBackup(backup: BackupFile, password: string): EncryptedBackupFile {
+  const salt = randomBytes(16);
+  const iv = randomBytes(12);
+  const N = 32768, r = 8, p = 1;
+  const cipher = createCipheriv('aes-256-gcm', backupKey(password, salt, N, r, p), iv);
+  const data = Buffer.concat([
+    cipher.update(JSON.stringify(backup), 'utf8'),
+    cipher.final(),
+  ]);
+  return {
+    format: BACKUP_FORMAT,
+    version: BACKUP_ENCRYPTED_VERSION,
+    encrypted: true,
+    generatedAt: backup.generatedAt,
+    manifestSummary: { totalRows: backup.manifest.totalRows },
+    kdf: { name: 'scrypt', N, r, p, salt: salt.toString('base64') },
+    cipher: {
+      name: 'aes-256-gcm',
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      data: data.toString('base64'),
+    },
+  };
+}
+
+/**
+ * Descriptografa o envelope v2 com a senha informada; backup v1 em
+ * texto puro (antigo) passa direto para verifyBackup conferir.
+ */
+export function decryptBackup(input: unknown, password: string): unknown {
+  if (!input || typeof input !== 'object') return input;
+  const file = input as Partial<EncryptedBackupFile>;
+  if (file.encrypted !== true) return input;
+  if (file.format !== BACKUP_FORMAT || file.version !== BACKUP_ENCRYPTED_VERSION) {
+    throw badRequest('Backup criptografado inválido ou versão não suportada.');
+  }
+  try {
+    const salt = Buffer.from(file.kdf!.salt, 'base64');
+    const iv = Buffer.from(file.cipher!.iv, 'base64');
+    const decipher = createDecipheriv(
+      'aes-256-gcm',
+      backupKey(password, salt, file.kdf!.N, file.kdf!.r, file.kdf!.p),
+      iv,
+    );
+    decipher.setAuthTag(Buffer.from(file.cipher!.tag, 'base64'));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(file.cipher!.data, 'base64')),
+      decipher.final(),
+    ]).toString('utf8');
+    return JSON.parse(plain) as unknown;
+  } catch {
+    throw badRequest(
+      'Não foi possível abrir o backup: senha incorreta ou arquivo adulterado.',
+    );
+  }
 }
 
 /** Valida formato/versão/checksums. Lança 400 em qualquer divergência. */

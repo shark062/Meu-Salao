@@ -459,8 +459,70 @@ export function stripJpegMetadata(base64: string): string {
   }
   return Buffer.concat(parts).toString('base64');
 }
+/** Remove chunks de metadados do PNG (eXIf/GPS, textos tEXt/iTXt/zTXt). */
+export function stripPngMetadata(base64: string): string {
+  const buf = Buffer.from(base64, 'base64');
+  const magic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+  if (buf.length < 8 || magic.some((b, i) => buf[i] !== b)) return base64;
+  const drop = new Set(['eXIf', 'tEXt', 'iTXt', 'zTXt']);
+  const parts: Buffer[] = [buf.subarray(0, 8)];
+  let i = 8;
+  while (i + 12 <= buf.length) {
+    const len = buf.readUInt32BE(i);
+    const type = buf.toString('ascii', i + 4, i + 8);
+    const end = i + 12 + len;
+    if (end > buf.length) { parts.push(buf.subarray(i)); break; }
+    if (!drop.has(type)) parts.push(buf.subarray(i, end));
+    i = end;
+    if (type === 'IEND') break;
+  }
+  if (i < buf.length && parts.length > 1) {
+    // Cauda após o IEND (polyglot) não é imagem: descarta.
+  }
+  return Buffer.concat(parts).toString('base64');
+}
+
+/** Remove chunks EXIF/XMP do WebP e corrige o tamanho RIFF/flags VP8X. */
+export function stripWebpMetadata(base64: string): string {
+  const buf = Buffer.from(base64, 'base64');
+  if (
+    buf.length < 12 ||
+    buf.toString('ascii', 0, 4) !== 'RIFF' ||
+    buf.toString('ascii', 8, 12) !== 'WEBP'
+  ) return base64;
+  const drop = new Set(['EXIF', 'XMP ']);
+  const chunks: Buffer[] = [];
+  let i = 12;
+  while (i + 8 <= buf.length) {
+    const type = buf.toString('ascii', i, i + 4);
+    const len = buf.readUInt32LE(i + 4);
+    const end = i + 8 + len + (len % 2);
+    if (end > buf.length) break;
+    if (!drop.has(type)) {
+      const chunk = Buffer.from(buf.subarray(i, end));
+      if (type === 'VP8X' && chunk.length > 8) {
+        // Limpa os bits de EXIF (0x08) e XMP (0x04) das flags.
+        chunk[8] = (chunk[8] as number) & ~0x0c;
+      }
+      chunks.push(chunk);
+    }
+    i = end;
+  }
+  if (chunks.length === 0) return base64;
+  const body = Buffer.concat(chunks);
+  const header = Buffer.alloc(12);
+  header.write('RIFF', 0, 'ascii');
+  header.writeUInt32LE(4 + body.length, 4);
+  header.write('WEBP', 8, 'ascii');
+  return Buffer.concat([header, body]).toString('base64');
+}
+
+/** Metadados (EXIF/GPS/XMP/textos) fora em TODOS os formatos aceitos. */
 export function sanitizeImageDataUrl(kind: string, base64: string): string {
-  return kind === 'jpeg' ? stripJpegMetadata(base64) : base64;
+  if (kind === 'jpeg') return stripJpegMetadata(base64);
+  if (kind === 'png') return stripPngMetadata(base64);
+  if (kind === 'webp') return stripWebpMetadata(base64);
+  return base64;
 }
 export function imageDimensionsOk(kind: string, base64: string): boolean {
   const d = imageDimensions(kind, base64);
@@ -468,8 +530,9 @@ export function imageDimensionsOk(kind: string, base64: string): boolean {
 }
 
 /**
- * Imagem opcional: data URL jpeg/png/webp até 300 KB, ou URL http(s).
- * ''/null limpam a foto. Retorna a string como enviada.
+ * Imagem opcional: SOMENTE data URL jpeg/png/webp até 300 KB.
+ * URL externa não é aceita (auditoria 2026-12-12, M6: tracking pixel /
+ * conteúdo trocável por terceiro). ''/null limpam a foto.
  */
 export function optionalImageSchema(label = 'Foto') {
   return z
@@ -478,7 +541,6 @@ export function optionalImageSchema(label = 'Foto') {
     .max(MAX_IMAGE_BYTES * 2, `${label} muito grande: o limite é 300 KB. Comprima a imagem e tente de novo.`)
     .transform((value, ctx) => {
       if (value === '') return null;
-      if (/^https:\/\/\S+$/i.test(value) && value.length <= 2048) return value;
       const match = value.match(DATA_URL_RE);
       if (!match?.[2]) {
         ctx.addIssue({

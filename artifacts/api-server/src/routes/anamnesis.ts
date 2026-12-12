@@ -50,7 +50,7 @@ import { ApiError, asyncHandler, badRequest, conflict, forbidden, notFound } fro
 import { notifyAdmins, notifyClient } from '../lib/notify.js';
 import { generateDocumentPdf, type PdfConsent, type PdfSignature } from '../lib/pdf.js';
 import { clientIp } from '../lib/session.js';
-import { base64DecodedBytes, dateOnlySchema, imageMagicMatches, parseBody, parseIdParam } from '../lib/validation.js';
+import { base64DecodedBytes, dateOnlySchema, imageDimensionsOk, imageMagicMatches, parseBody, parseIdParam, sanitizeImageDataUrl } from '../lib/validation.js';
 import { cancelPromotionalMessagesForClient } from '../lib/automations.js';
 import {
   getConsentState,
@@ -236,7 +236,8 @@ function assertSignatureImage(value: string): string {
   if (bytes.length < 8 || pngMagic.some((byte, i) => bytes[i] !== byte)) {
     throw badRequest('Assinatura inválida: o arquivo não é um PNG válido.');
   }
-  return value.trim();
+  // Metadados fora também da assinatura (auditoria 2026-12-12, M5).
+  return `data:image/png;base64,${sanitizeImageDataUrl('png', match[1])}`;
 }
 
 function assertPhotos(fotos: string[]): string[] {
@@ -248,11 +249,15 @@ function assertPhotos(fotos: string[]): string[] {
     if (base64DecodedBytes(match[2]) > MAX_PHOTO_BYTES) {
       throw badRequest('Foto muito grande: o limite é 300 KB por foto.');
     }
-    if (!imageMagicMatches(match[1] as string, match[2])) {
+    if (!imageMagicMatches(match[1] as string, match[2]) || !imageDimensionsOk(match[1] as string, match[2])) {
       throw badRequest('Foto inválida: o conteúdo não é uma imagem JPEG, PNG ou WebP válida.');
     }
   }
-  return fotos.map((foto) => foto.trim());
+  // EXIF/GPS/XMP removidos de todos os formatos antes de gravar (M5).
+  return fotos.map((foto) => {
+    const match = /^data:image\/(jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/.exec(foto.trim())!;
+    return `data:image/${match[1]};base64,${sanitizeImageDataUrl(match[1] as string, match[2] as string)}`;
+  });
 }
 
 // ---------------------------------------------------------------------------
