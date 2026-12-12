@@ -37,7 +37,7 @@ export default function AuthPage() {
           ...(form.birthDate ? { birthDate: form.birthDate } : {}),
         });
         if (created.pendingClientLink) {
-          window.sessionStorage.setItem('pendingClientLink', created.linkVerificationSent ? 'email' : 'admin');
+          window.sessionStorage.setItem('pendingClientLink', created.linkVerificationSent ? 'email' : 'pendente');
         }
       } else if (mode === 'forgot') {
         const r = await api<{ ok: boolean; emailConfigured: boolean }>('/api/auth/forgot-password', {
