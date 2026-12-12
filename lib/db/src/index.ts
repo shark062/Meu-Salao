@@ -159,6 +159,12 @@ CREATE TABLE IF NOT EXISTS client_link_requests (
 CREATE INDEX IF NOT EXISTS client_link_requests_user_idx ON client_link_requests (user_id);
 CREATE INDEX IF NOT EXISTS client_link_requests_client_idx ON client_link_requests (client_id);
 CREATE INDEX IF NOT EXISTS client_link_requests_status_idx ON client_link_requests (status);
+-- Confirmação automática por código curto (2026-12-12): colunas novas
+-- em instalações que já têm a tabela.
+ALTER TABLE client_link_requests ADD COLUMN IF NOT EXISTS code_hash text;
+ALTER TABLE client_link_requests ADD COLUMN IF NOT EXISTS code_expires_at timestamptz;
+ALTER TABLE client_link_requests ADD COLUMN IF NOT EXISTS code_attempts integer NOT NULL DEFAULT 0;
+ALTER TABLE client_link_requests ADD COLUMN IF NOT EXISTS code_sent_at timestamptz;
 
 CREATE TABLE IF NOT EXISTS professionals (
   id serial PRIMARY KEY,
