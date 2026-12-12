@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { BookUser, ChevronLeft, ChevronRight, History, MessageCircle, Plus, UserRound } from 'lucide-react';
+import { api } from '../lib/api';
 import {
   createAdminClient, fetchAdminClient, fetchAdminClients, fetchClientHistory, patchAdminClient,
   type ClientRecord, type HistoryEntry,
@@ -36,6 +37,24 @@ export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => vo
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
   const [historyError, setHistoryError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [linkRequests, setLinkRequests] = useState<Array<{
+    id: number; userName: string; userEmail: string;
+    clientName: string; clientEmail: string | null; clientWhatsapp: string | null;
+  }>>([]);
+
+  useEffect(() => {
+    api<typeof linkRequests>('/api/admin/client-link-requests')
+      .then(setLinkRequests)
+      .catch(() => setLinkRequests([]));
+  }, [tick]);
+
+  async function resolveLink(id: number, approve: boolean) {
+    try {
+      await api(`/api/admin/client-link-requests/${id}/${approve ? 'approve' : 'reject'}`, { method: 'POST', body: {} });
+      show(approve ? 'Conta vinculada à ficha da cliente.' : 'Pedido de vínculo recusado.');
+      setTick((t) => t + 1);
+    } catch (e) { show(errMsg(e), 'error'); }
+  }
 
   useEffect(() => {
     const id = window.setTimeout(() => { setDebounced(search.trim()); setPage(1); }, 350);
@@ -144,6 +163,35 @@ export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => vo
           </button>
         )}
       </div>
+
+      {linkRequests.length > 0 && (
+        <GlassCard className="!p-4 mb-5">
+          <h3 className="font-bold">Vínculos aguardando confirmação</h3>
+          <p className="text-muted text-sm mt-1">
+            Conta nova com o mesmo e-mail de uma ficha já cadastrada. Confirme só se tiver
+            certeza de que é a mesma pessoa — o histórico da ficha passa para a conta.
+          </p>
+          <ul className="flex flex-col gap-3 mt-3">
+            {linkRequests.map((r) => (
+              <li key={r.id} className="flex flex-col sm:flex-row sm:items-center gap-3">
+                <span className="flex-1 text-sm">
+                  <strong>{r.userName}</strong> ({r.userEmail}) → ficha de{' '}
+                  <strong>{r.clientName}</strong>
+                  {r.clientWhatsapp ? ` • ${maskPhone(r.clientWhatsapp)}` : ''}
+                </span>
+                <span className="flex gap-2">
+                  <button type="button" className="btn-gold !min-h-11" onClick={() => void resolveLink(r.id, true)}>
+                    Confirmar vínculo
+                  </button>
+                  <button type="button" className="btn-ghost !min-h-11" onClick={() => void resolveLink(r.id, false)}>
+                    Recusar
+                  </button>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </GlassCard>
+      )}
 
       {loading ? <Loading label="Carregando clientes…" />
         : error ? <ErrorBox message={error} onRetry={() => setTick((t) => t + 1)} />

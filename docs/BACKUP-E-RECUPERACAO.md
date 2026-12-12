@@ -2,8 +2,11 @@
 
 ## O que o backup contém (e o que não contém)
 
-`GET /api/admin/backup` (somente admin) baixa um JSON versionado
-(`format: "meu-salao-backup"`, `version: 1`) com **todas as tabelas de
+`POST /api/admin/backup` (somente admin, com a senha) baixa um JSON
+versionado e **criptografado** (`format: "meu-salao-backup"`, `version: 2`,
+AES-256-GCM com chave derivada da senha do admin via scrypt —
+auditoria 2026-12-12, M4). Sem a senha do admin o arquivo não abre;
+backups antigos v1 em texto puro ainda restauram. com **todas as tabelas de
 domínio e configuração**: usuários (sem hash de senha), clientes,
 profissionais, serviços, produtos/estoque, agenda, anamneses,
 consentimentos, documentos (com PDF em base64), assinaturas, prontuário,
@@ -28,12 +31,11 @@ O arquivo contém dado pessoal e sensível (anamnese, fotos, assinaturas):
 
 ## Gerar e guardar
 
-1. No app (admin) ou via API: `GET /api/admin/backup` com o token admin.
+1. No app (admin), em Backup, informando a senha de administradora.
    O download é auditado (`backup.export`).
-2. **Criptografe antes de guardar fora do servidor**, por exemplo:
-   `age -p meu-salao-backup-AAAA-MM-DD.json` ou
-   `gpg -c --cipher-algo AES256 meu-salao-backup-AAAA-MM-DD.json`.
-   Guarde a senha/chave em local separado do arquivo.
+2. O arquivo já sai **criptografado com a senha do admin**; guarde a
+   senha em local separado do arquivo. Se a senha do admin mudar, os
+   backups antigos continuam abrindo com a senha da época — anote qual.
 3. Guarde **fora do provedor da aplicação** (outra nuvem/disco externo),
    com pelo menos 2 cópias em locais diferentes.
 4. Frequência sugerida: diária em operação (automatizar o download com

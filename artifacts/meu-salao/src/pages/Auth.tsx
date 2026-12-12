@@ -4,12 +4,13 @@ import { api } from '../lib/api';
 import { useAuth } from '../lib/auth';
 import { Notice } from '../components/ui';
 
-type Mode = 'login' | 'register' | 'forgot' | 'reset';
+type Mode = 'login' | 'register' | 'forgot' | 'reset' | 'verify-link';
 
 export default function AuthPage() {
   const { login, register, salon, salonName } = useAuth();
   const resetToken = new URLSearchParams(window.location.search).get('token') ?? '';
-  const [mode, setMode] = useState<Mode>(resetToken ? 'reset' : 'login');
+  const linkToken = new URLSearchParams(window.location.search).get('vincular') ?? '';
+  const [mode, setMode] = useState<Mode>(linkToken ? 'verify-link' : resetToken ? 'reset' : 'login');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
@@ -29,12 +30,15 @@ export default function AuthPage() {
       } else if (mode === 'register') {
         if (form.password.length < 6) throw new Error('A senha precisa ter pelo menos 6 caracteres.');
         if (form.password !== form.confirm) throw new Error('As senhas não conferem. Confira e tente de novo.');
-        await register({
+        const created = await register({
           name: form.name.trim(), email: form.email.trim(), password: form.password,
           ...(form.phone.trim() ? { phone: form.phone.trim() } : {}),
           ...(form.whatsapp.trim() ? { whatsapp: form.whatsapp.trim() } : {}),
           ...(form.birthDate ? { birthDate: form.birthDate } : {}),
         });
+        if (created.pendingClientLink) {
+          window.sessionStorage.setItem('pendingClientLink', created.linkVerificationSent ? 'email' : 'admin');
+        }
       } else if (mode === 'forgot') {
         const r = await api<{ ok: boolean; emailConfigured: boolean }>('/api/auth/forgot-password', {
           method: 'POST', body: { email: form.email.trim() },
@@ -42,6 +46,14 @@ export default function AuthPage() {
         setInfo(r.emailConfigured
           ? 'Se este e-mail estiver cadastrado, você receberá um link para redefinir a senha. Confira também a caixa de spam.'
           : 'O envio de e-mail ainda não está configurado neste salão, então não conseguimos mandar o link automaticamente. Procure o salão pelo telefone ou WhatsApp para recuperar seu acesso — sentimos pelo inconveniente.');
+      } else if (mode === 'verify-link') {
+        if (!linkToken) throw new Error('Link de verificação inválido ou expirado. Fale com o salão.');
+        await api('/api/auth/verify-client-link', {
+          method: 'POST', body: { token: linkToken, email: form.email.trim(), password: form.password },
+        });
+        window.history.replaceState({}, '', window.location.pathname);
+        switchMode('login');
+        setInfo('Cadastro vinculado com sucesso. Entre para ver seu histórico no salão.');
       } else {
         if (!resetToken) throw new Error('Link de redefinição inválido ou expirado. Solicite um novo em "Esqueci minha senha".');
         if (form.password.length < 6) throw new Error('A nova senha precisa ter pelo menos 6 caracteres.');
@@ -61,6 +73,7 @@ export default function AuthPage() {
     register: ['Crie sua conta', 'Leva menos de um minuto — e seu momento de beleza começa aqui.'],
     forgot: ['Esqueci minha senha', 'Informe seu e-mail para receber o link de redefinição.'],
     reset: ['Nova senha', 'Escolha uma nova senha para sua conta.'],
+    'verify-link': ['Confirmar cadastro', 'Confirme sua senha para vincular sua conta ao seu histórico no salão.'],
   };
 
   const passField = (label: string, key: 'password' | 'confirm', autoComplete: string) => (
@@ -151,7 +164,8 @@ export default function AuthPage() {
 
           <button type="submit" className="btn-gold w-full text-base" disabled={busy}>
             {busy ? 'Aguarde…' : mode === 'login' ? 'Entrar' : mode === 'register' ? 'Criar minha conta'
-              : mode === 'forgot' ? 'Enviar link de redefinição' : 'Redefinir senha'}
+              : mode === 'forgot' ? 'Enviar link de redefinição'
+              : mode === 'verify-link' ? 'Vincular meu cadastro' : 'Redefinir senha'}
           </button>
 
           <nav className="text-center text-sm flex flex-col gap-2" aria-label="Outras opções de acesso">
