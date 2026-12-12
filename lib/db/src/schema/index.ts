@@ -251,6 +251,12 @@ export const clientLinkRequestsTable = pgTable(
       .references(() => clientsTable.id, { onDelete: 'cascade' }),
     // Só o hash do token de verificação (como password_resets).
     tokenHash: text('token_hash').notNull().unique(),
+    // Código curto de confirmação automática (6 dígitos, vai no mesmo
+    // e-mail): hash scrypt, validade curta e tentativas limitadas.
+    codeHash: text('code_hash'),
+    codeExpiresAt: timestamp('code_expires_at', { withTimezone: true }),
+    codeAttempts: integer('code_attempts').notNull().default(0),
+    codeSentAt: timestamp('code_sent_at', { withTimezone: true }),
     status: text('status')
       .$type<'pending' | 'approved' | 'rejected'>()
       .notNull()
