@@ -650,7 +650,10 @@ export function BackupPage() {
       const rec = parsed as Record<string, unknown>;
       const manifest = (rec['manifest'] && typeof rec['manifest'] === 'object'
         ? rec['manifest'] : {}) as Record<string, unknown>;
-      const totalRows = typeof manifest['totalRows'] === 'number' ? manifest['totalRows'] : null;
+      const summary = (rec['manifestSummary'] && typeof rec['manifestSummary'] === 'object'
+        ? rec['manifestSummary'] : {}) as Record<string, unknown>;
+      const totalRows = typeof manifest['totalRows'] === 'number' ? manifest['totalRows']
+        : typeof summary['totalRows'] === 'number' ? summary['totalRows'] : null;
       const generatedAt = typeof rec['generatedAt'] === 'string' ? rec['generatedAt'] : '';
       setBackup(parsed);
       setBackupInfo([
@@ -676,14 +679,14 @@ export function BackupPage() {
   return (
     <div className="anim-rise max-w-2xl">
       <PageTitle title="Backup"
-        subtitle="Cópia de segurança completa dos dados do salão, com manifesto e checksum." />
+        subtitle="Cópia de segurança completa e criptografada dos dados do salão." />
       {msg && <div className="mb-4"><Notice kind={msg.kind}>{msg.text}</Notice></div>}
       <div className="flex flex-col gap-5">
         <GlassCard>
           <h3 className="text-lg font-bold">Baixar backup</h3>
           <p className="text-muted text-sm mt-1">
-            Arquivo JSON versionado com os dados do salão (sem senhas, sessões ou tokens).
-            Guarde fora do servidor e teste a restauração em um banco descartável.
+            Arquivo criptografado com a sua senha de administradora (sem senhas, sessões ou tokens dentro).
+            Guarde fora do servidor: sem a sua senha, ninguém abre o arquivo — nem o salão.
           </p>
           <div className="mt-4 max-w-sm">
             <TextField label="Sua senha de administradora" type="password" autoComplete="current-password"

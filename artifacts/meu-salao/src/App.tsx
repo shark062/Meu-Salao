@@ -469,6 +469,20 @@ function Shell() {
       )}
 
       <main className="max-w-6xl mx-auto px-3 sm:px-5 py-5 pb-16">
+        {window.sessionStorage.getItem('pendingClientLink') && (
+          <div className="glass !p-4 mb-5" role="status">
+            <p className="font-semibold">Seu cadastro no salão está aguardando confirmação</p>
+            <p className="text-muted text-sm mt-1">
+              {window.sessionStorage.getItem('pendingClientLink') === 'email'
+                ? 'Enviamos um link de confirmação para o seu e-mail. Ao confirmar, seu histórico no salão aparece aqui.'
+                : 'Para proteger seus dados, o salão precisa confirmar o vínculo da sua conta com seu cadastro. Fale com a gente pelo WhatsApp ou na próxima visita.'}
+            </p>
+            <button type="button" className="btn-ghost !min-h-11 mt-3"
+              onClick={() => { window.sessionStorage.removeItem('pendingClientLink'); window.location.reload(); }}>
+              Entendi
+            </button>
+          </div>
+        )}
         <Suspense fallback={<Loading />}>{content}</Suspense>
       </main>
       <Suspense fallback={null}><PhotoPrompt /></Suspense>
