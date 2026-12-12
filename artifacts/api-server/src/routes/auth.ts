@@ -28,6 +28,7 @@ import {
   serviceUnavailable,
   unauthorized,
 } from '../lib/errors.js';
+import { approveLinkByToken, createLinkRequest } from '../lib/client-link.js';
 import { appBaseUrl, isEmailConfigured, sendEmail } from '../lib/mailer.js';
 import { publicUser } from '../lib/serialize.js';
 import { AUTH_NOT_CONFIGURED_MESSAGE, clientIp, createSession } from '../lib/session.js';
@@ -80,6 +81,22 @@ const passwordLimiter = rateLimit({
   legacyHeaders: false,
   message: rateLimitMessage,
 });
+// Esqueci-minha-senha: limite POR CONTA (e-mail), além do por IP —
+// sem isso, IPs rotativos fazem email bombing e invalidam o link
+// legítimo da vítima a cada pedido novo (auditoria 2026-12-12, M2).
+const forgotAccountLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 3,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => {
+    const email = (req.body as { email?: unknown } | undefined)?.email;
+    return typeof email === 'string'
+      ? `forgot:${email.trim().toLowerCase()}`
+      : 'forgot:sem-email';
+  },
+  message: rateLimitMessage,
+});
 
 function ensureAuthConfigured(): void {
   if (!isAuthConfigured()) throw serviceUnavailable(AUTH_NOT_CONFIGURED_MESSAGE);
@@ -116,7 +133,8 @@ authRouter.post(
 
     const passwordHash = await hashPassword(body.password);
     let user;
-    let linkedClientId: number | null = null;
+    let pendingLinkClientId: number | null = null;
+    let linkToken: string | null = null;
     try {
       user = await db.transaction(async (tx) => {
         const [created] = await tx
@@ -134,15 +152,23 @@ authRouter.post(
           })
           .returning();
         if (!created) throw new Error('insert users sem retorno');
-        // Vínculo com cadastro manual pré-existente (agendamento manual
-        // do admin / importação): só pelo e-mail EXATO do cadastro,
-        // somente cliente ainda sem conta e somente se houver UMA
-        // candidata — ambiguidade não vincula nada (não vaza histórico
-        // para terceiros). Telefone sozinho nunca vincula: não é
-        // credencial verificada. O histórico (agendamentos etc.) fica
-        // na mesma linha de clients, agora ligada à conta nova.
+        // A conta nasce com a PRÓPRIA ficha nova. Se já existir ficha
+        // pré-cadastrada sem conta com o mesmo e-mail, ela NÃO é
+        // herdada automaticamente (auditoria 2026-12-12, A1: e-mail
+        // não verificado não é credencial — quem soubesse o e-mail
+        // herdaria histórico e anamnese). Fica um pedido de vínculo
+        // pendente: só funde após verificação de posse do e-mail
+        // (token enviado para ele) ou confirmação do admin.
+        await tx.insert(clientsTable).values({
+          userId: created.id,
+          name: body.name,
+          email: body.email,
+          phone: body.phone ?? null,
+          whatsapp: body.whatsapp ?? null,
+          birthDate: body.birthDate ?? null,
+        });
         const candidates = await tx
-          .select()
+          .select({ id: clientsTable.id })
           .from(clientsTable)
           .where(
             and(
@@ -152,29 +178,9 @@ authRouter.post(
           )
           .orderBy(asc(clientsTable.id))
           .limit(2);
-        const existing = candidates.length === 1 ? candidates[0] : undefined;
-        if (existing) {
-          linkedClientId = existing.id;
-          await tx
-            .update(clientsTable)
-            .set({
-              userId: created.id,
-              email: body.email,
-              // Completa o que falta sem apagar o que o salão já tinha.
-              phone: existing.phone ?? body.phone ?? null,
-              whatsapp: existing.whatsapp ?? body.whatsapp ?? null,
-              birthDate: existing.birthDate ?? body.birthDate ?? null,
-            })
-            .where(and(eq(clientsTable.id, existing.id), isNull(clientsTable.userId)));
-        } else {
-          await tx.insert(clientsTable).values({
-            userId: created.id,
-            name: body.name,
-            email: body.email,
-            phone: body.phone ?? null,
-            whatsapp: body.whatsapp ?? null,
-            birthDate: body.birthDate ?? null,
-          });
+        if (candidates.length === 1) {
+          pendingLinkClientId = candidates[0]!.id;
+          linkToken = await createLinkRequest(tx, created.id, pendingLinkClientId);
         }
         return created;
       });
@@ -183,16 +189,84 @@ authRouter.post(
       throw err;
     }
 
+    // Token de verificação vai PARA o e-mail da ficha: só quem tem
+    // acesso à caixa de entrada consegue concluir o vínculo.
+    let linkVerificationSent = false;
+    if (linkToken && isEmailConfigured()) {
+      const base = appBaseUrl();
+      const link = base
+        ? `${base}/?vincular=${encodeURIComponent(linkToken)}`
+        : `/?vincular=${encodeURIComponent(linkToken)}`;
+      void sendEmail(
+        body.email,
+        'Confirme seu cadastro — Erides Souza Estúdio',
+        [
+          `Olá, ${body.name}.`,
+          '',
+          'Você criou uma conta no Erides Souza Estúdio e já tinha um cadastro no salão com este e-mail.',
+          'Para vincular sua conta ao seu histórico no salão, confirme que este e-mail é seu:',
+          link,
+          '',
+          'O link vale por 7 dias. Se não foi você, ignore este e-mail — nada será vinculado.',
+        ].join('\n'),
+      );
+      linkVerificationSent = true;
+    }
+
     const token = await createSession(req, user);
     await logAudit({
       userId: user.id,
       action: 'auth.register',
       entity: 'users',
       entityId: user.id,
-      metadata: linkedClientId ? { linkedClientId } : undefined,
+      metadata: pendingLinkClientId ? { pendingLinkClientId, linkVerificationSent } : undefined,
       ip: clientIp(req),
     });
-    res.status(201).json({ token, user: publicUser(user) });
+    res.status(201).json({
+      token,
+      user: publicUser(user),
+      pendingClientLink: pendingLinkClientId != null,
+      linkVerificationSent,
+    });
+  }),
+);
+
+const verifyLinkSchema = z.object({
+  token: z.string({ message: 'Link inválido.' }).min(10).max(512),
+  email: emailSchema,
+  password: z.string({ message: 'Informe a senha.' }).min(1).max(128),
+});
+
+// Conclui o vínculo conta ↔ ficha pré-cadastrada: exige o token
+// enviado ao e-mail da ficha E a senha da conta criada com esse
+// e-mail. Sem os dois, nada é vinculado (auditoria 2026-12-12, A1).
+authRouter.post(
+  '/verify-client-link',
+  passwordLimiter,
+  asyncHandler(async (req, res) => {
+    ensureAuthConfigured();
+    const body = parseBody(verifyLinkSchema, req);
+    const [user] = await db
+      .select()
+      .from(usersTable)
+      .where(eq(usersTable.email, body.email))
+      .limit(1);
+    const passwordOk = await verifyPassword(
+      body.password,
+      user?.passwordHash ?? (await dummyHash()),
+    );
+    if (!user || !passwordOk || !user.isActive) {
+      throw unauthorized('E-mail ou senha incorretos.');
+    }
+    const { clientId } = await approveLinkByToken(body.token, user.id);
+    await logAudit({
+      userId: user.id,
+      action: 'auth.client_link_verified',
+      entity: 'clients',
+      entityId: clientId,
+      ip: clientIp(req),
+    });
+    res.json({ ok: true, clientId });
   }),
 );
 
@@ -378,6 +452,7 @@ const forgotSchema = z.object({ email: emailSchema });
 authRouter.post(
   '/forgot-password',
   passwordLimiter,
+  forgotAccountLimiter,
   asyncHandler(async (req, res) => {
     const body = parseBody(forgotSchema, req);
     const emailConfigured = isEmailConfigured();

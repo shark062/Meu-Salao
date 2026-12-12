@@ -29,7 +29,7 @@
  */
 import { Router } from 'express';
 import { z } from 'zod';
-import { clientsTable, db } from '@workspace/db';
+import { appointmentsTable, clientsTable, db } from '@workspace/db';
 import { eq, sql } from 'drizzle-orm';
 import { logAudit } from '../lib/audit.js';
 import {
@@ -64,6 +64,18 @@ async function loadExistingClients(
       email: clientsTable.email,
     })
     .from(clientsTable);
+}
+
+/** Clientes que a profissional atende (tem agendamento com ela). */
+async function attendedClientIds(
+  executor: typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0],
+  professionalId: number,
+): Promise<Set<number>> {
+  const rows = await executor
+    .selectDistinct({ clientId: appointmentsTable.clientId })
+    .from(appointmentsTable)
+    .where(eq(appointmentsTable.professionalId, professionalId));
+  return new Set(rows.map((r) => r.clientId));
 }
 
 function asStringArray(value: unknown): string[] {
@@ -128,6 +140,13 @@ contactImportRouter.post(
     const normalized = rawContacts.map(normalizeContact);
     const existing = await loadExistingClients();
     const items = classifyContacts(normalized, existing);
+    // Escopo da profissional (auditoria 2026-12-12, A2): ela só enxerga
+    // o id de ficha que atende; fora do escopo, nem id nem nome —
+    // a importação não vira oráculo da base inteira.
+    const attended =
+      me.role === 'professional' && req.linkedProfessional
+        ? await attendedClientIds(db, req.linkedProfessional.id)
+        : null;
     const summary = {
       total: items.length,
       new: items.filter((i) => i.status === 'new').length,
@@ -156,7 +175,10 @@ contactImportRouter.post(
         phones: item.phones,
         emails: item.emails,
         status: item.status,
-        existingClientId: item.existingClientId,
+        existingClientId:
+          attended && item.existingClientId != null && !attended.has(item.existingClientId)
+            ? null
+            : item.existingClientId,
         // Profissional não sonda a base: sem nome/valores existentes.
         existingClientName: me.role === 'admin' ? item.existingClientName : null,
         conflicts: me.role === 'admin'
@@ -270,7 +292,7 @@ contactImportRouter.post(
         results.push({
           index,
           status: 'skipped',
-          clientId: existingClientId,
+          clientId: me.role === 'professional' ? null : existingClientId,
           message: 'Item ignorado pela seleção.',
         });
         continue;
@@ -293,6 +315,16 @@ contactImportRouter.post(
           const existing = await loadExistingClients(tx);
           const indexByKey = buildExistingIndex(existing);
           const { matches } = findMatches(contact, indexByKey);
+          // Escopo da profissional (A2): update_missing só em cliente
+          // que ela atende, nunca preenche e-mail, e conflito fora do
+          // escopo não vaza nome/id da ficha.
+          const isProfessional = me.role === 'professional';
+          const attended =
+            isProfessional && req.linkedProfessional
+              ? await attendedClientIds(tx, req.linkedProfessional.id)
+              : null;
+          const leakId = (id: number) =>
+            attended && !attended.has(id) ? null : id;
 
           if (action === 'create') {
             if (matches.length > 0) {
@@ -300,8 +332,10 @@ contactImportRouter.post(
               return {
                 index,
                 status: 'conflict',
-                clientId: match.id,
-                message: `Já existe ficha com este telefone/e-mail: ${match.name} (ficha ${match.id}). Nada foi duplicado.`,
+                clientId: leakId(match.id),
+                message: isProfessional
+                  ? 'Já existe ficha com este telefone/e-mail. Nada foi duplicado.'
+                  : `Já existe ficha com este telefone/e-mail: ${match.name} (ficha ${match.id}). Nada foi duplicado.`,
               };
             }
             const [created] = await tx
@@ -334,9 +368,15 @@ contactImportRouter.post(
                 message: 'Cliente existente indicada não foi encontrada.',
               };
             }
+            if (attended && !attended.has(target.id)) {
+              return {
+                index, status: 'conflict', clientId: null,
+                message: 'Você só pode atualizar fichas de clientes que atende. Nada foi alterado.',
+              };
+            }
             if (me.role !== 'admin' && !matches.some((c) => c.id === target!.id)) {
               return {
-                index, status: 'conflict', clientId: target.id,
+                index, status: 'conflict', clientId: leakId(target.id),
                 message: 'O contato não corresponde à ficha indicada. Nada foi alterado.',
               };
             }
@@ -345,8 +385,10 @@ contactImportRouter.post(
               return {
                 index,
                 status: 'conflict',
-                clientId: target.id,
-                message: `Telefone/e-mail pertence a outra ficha: ${other.name} (ficha ${other.id}). Nada foi alterado.`,
+                clientId: leakId(target.id),
+                message: isProfessional
+                  ? 'Telefone/e-mail pertence a outra ficha. Nada foi alterado.'
+                  : `Telefone/e-mail pertence a outra ficha: ${other.name} (ficha ${other.id}). Nada foi alterado.`,
               };
             }
           } else if (matches.length === 1) {
@@ -355,7 +397,7 @@ contactImportRouter.post(
             return {
               index,
               status: 'conflict',
-              clientId: matches[0]!.id,
+              clientId: leakId(matches[0]!.id),
               message:
                 'Telefone e e-mail pertencem a fichas diferentes. Nada foi alterado.',
             };
@@ -369,13 +411,25 @@ contactImportRouter.post(
                 'Nenhuma cliente existente identificada para preencher. Use create para cadastrar.',
             };
           }
+          if (attended && !attended.has(target.id)) {
+            return {
+              index,
+              status: 'conflict',
+              clientId: null,
+              message: 'Você só pode atualizar fichas de clientes que atende. Nada foi alterado.',
+            };
+          }
 
           const patch: { phone?: string; whatsapp?: string; email?: string } = {};
           if (!target.phone && contact.phone) patch.phone = contact.phone;
           if (!target.whatsapp && contact.whatsapp) {
             patch.whatsapp = contact.whatsapp;
           }
-          if (!target.email && contact.email) patch.email = contact.email;
+          // E-mail nunca é preenchido pela importação da profissional
+          // (A2: era o elo que permitia envenenar a ficha). Admin pode.
+          if (!isProfessional && !target.email && contact.email) {
+            patch.email = contact.email;
+          }
 
           const divergent = conflictsAgainst(contact, target)
             .filter((c) => c.field !== 'name')

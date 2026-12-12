@@ -15,6 +15,7 @@ import { z } from 'zod';
 import {
   appointmentsTable,
   auditLogsTable,
+  clientLinkRequestsTable,
   clientsTable,
   db,
   professionalsTable,
@@ -23,6 +24,7 @@ import {
 } from '@workspace/db';
 import { and, asc, count, desc, eq, gt, ilike, inArray, lt, or, sql, type SQL } from 'drizzle-orm';
 import { logAudit } from '../lib/audit.js';
+import { approveLinkRequest } from '../lib/client-link.js';
 import { toDateOnly } from '../lib/dates.js';
 import { asyncHandler, conflict, notFound } from '../lib/errors.js';
 import { clientIp } from '../lib/session.js';
@@ -512,5 +514,85 @@ clientsRouter.get(
       .orderBy(desc(auditLogsTable.createdAt), desc(auditLogsTable.id))
       .limit(100);
     res.json(rows);
+  }),
+);
+
+// ---------------------------------------------------------------------------
+// Vínculo conta nova ↔ ficha pré-cadastrada (auditoria 2026-12-12, A1):
+// cadastro público não herda a ficha só pelo e-mail. O admin confirma
+// aqui quando o e-mail não está configurado ou a cliente pede no salão.
+// ---------------------------------------------------------------------------
+
+clientsRouter.get(
+  '/admin/client-link-requests',
+  ...requireAdmin,
+  asyncHandler(async (_req, res) => {
+    const rows = await db
+      .select({
+        id: clientLinkRequestsTable.id,
+        userId: clientLinkRequestsTable.userId,
+        clientId: clientLinkRequestsTable.clientId,
+        expiresAt: clientLinkRequestsTable.expiresAt,
+        createdAt: clientLinkRequestsTable.createdAt,
+        userName: usersTable.name,
+        userEmail: usersTable.email,
+        clientName: clientsTable.name,
+        clientEmail: clientsTable.email,
+        clientWhatsapp: clientsTable.whatsapp,
+      })
+      .from(clientLinkRequestsTable)
+      .innerJoin(usersTable, eq(usersTable.id, clientLinkRequestsTable.userId))
+      .innerJoin(clientsTable, eq(clientsTable.id, clientLinkRequestsTable.clientId))
+      .where(eq(clientLinkRequestsTable.status, 'pending'))
+      .orderBy(desc(clientLinkRequestsTable.createdAt));
+    res.json(rows);
+  }),
+);
+
+clientsRouter.post(
+  '/admin/client-link-requests/:id/approve',
+  ...requireAdmin,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const id = parseIdParam(req);
+    const result = await approveLinkRequest(id, me.id);
+    await logAudit({
+      userId: me.id,
+      action: 'client.link_approved',
+      entity: 'clients',
+      entityId: result.clientId,
+      metadata: { linkedUserId: result.userId, requestId: id },
+      ip: clientIp(req),
+    });
+    res.json({ ok: true, ...result });
+  }),
+);
+
+clientsRouter.post(
+  '/admin/client-link-requests/:id/reject',
+  ...requireAdmin,
+  asyncHandler(async (req, res) => {
+    const me = authUser(req);
+    const id = parseIdParam(req);
+    const [updated] = await db
+      .update(clientLinkRequestsTable)
+      .set({ status: 'rejected', resolvedAt: new Date(), resolvedBy: me.id })
+      .where(
+        and(
+          eq(clientLinkRequestsTable.id, id),
+          eq(clientLinkRequestsTable.status, 'pending'),
+        ),
+      )
+      .returning({ id: clientLinkRequestsTable.id, clientId: clientLinkRequestsTable.clientId });
+    if (!updated) throw notFound('Pedido de vínculo não encontrado ou já resolvido.');
+    await logAudit({
+      userId: me.id,
+      action: 'client.link_rejected',
+      entity: 'clients',
+      entityId: updated.clientId,
+      metadata: { requestId: id },
+      ip: clientIp(req),
+    });
+    res.json({ ok: true });
   }),
 );

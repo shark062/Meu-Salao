@@ -22,7 +22,7 @@ import { db, usersTable } from '@workspace/db';
 import { eq } from 'drizzle-orm';
 import { verifyPassword } from '../lib/auth.js';
 import { logAudit } from '../lib/audit.js';
-import { createBackup, restoreBackup, verifyBackup } from '../lib/backup.js';
+import { createBackup, decryptBackup, encryptBackup, restoreBackup, verifyBackup } from '../lib/backup.js';
 import { asyncHandler, badRequest, unauthorized } from '../lib/errors.js';
 import { clientIp } from '../lib/session.js';
 import { parseBody } from '../lib/validation.js';
@@ -52,6 +52,9 @@ backupRouter.post(
       throw badRequest('Senha incorreta. Backup não gerado.');
     }
     const backup = await createBackup();
+    // Arquivo baixado sai criptografado com a senha do admin (M4):
+    // vazamento do arquivo não entrega dado pessoal em texto puro.
+    const encrypted = encryptBackup(backup, body.password);
     await logAudit({
       userId: me.id,
       action: 'backup.export',
@@ -64,7 +67,7 @@ backupRouter.post(
       'Content-Disposition',
       `attachment; filename="meu-salao-backup-${backup.generatedAt.slice(0, 10)}.json"`,
     );
-    res.send(JSON.stringify(backup));
+    res.send(JSON.stringify(encrypted));
   }),
 );
 
@@ -88,7 +91,7 @@ backupRouter.post(
     if (!(await verifyPassword(body.password, admin.passwordHash))) {
       throw badRequest('Senha incorreta. Nada foi restaurado.');
     }
-    const backup = verifyBackup(body.backup);
+    const backup = verifyBackup(decryptBackup(body.backup, body.password));
     const result = await restoreBackup(backup, {
       id: admin.id,
       email: admin.email,
