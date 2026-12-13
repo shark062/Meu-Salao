@@ -185,5 +185,30 @@ const dup = server.classifyContacts(
 assert(dup[0].status === 'duplicate' && dup[1].status === 'duplicate',
   'dedupe contra existente e dentro do lote');
 
+// --- Agenda real do salão: número sem DDD e celular antigo com +55 ---
+const loteAgenda = [
+  { name: 'Cliente Um', phones: [{ value: '(62) 99194-6419', types: ['cell'] }], emails: [], errors: [] },
+  { name: 'Cliente Dois', phones: [{ value: '(62) 98473-9665', types: ['cell'] }], emails: [], errors: [] },
+  { name: 'Sem DDD Celular', phones: [{ value: '98140-1032', types: ['cell'] }], emails: [], errors: [] },
+  { name: 'Sem DDD Fixo', phones: [{ value: '32954553', types: [] }], emails: [], errors: [] },
+  { name: 'Antigo Mais55', phones: [{ value: '+556281939867', types: ['cell'] }, { value: '+556281939867', types: ['cell'] }], emails: [], errors: [] },
+  { name: 'Duplicado Local', phones: [{ value: '(62) 99529-4601', types: ['cell'] }, { value: '99529-4601', types: ['cell'] }], emails: [], errors: [] },
+];
+const dddLote = server.inferDefaultDdd(loteAgenda, []);
+assert(dddLote === '62', 'DDD predominante do lote inferido (62)');
+const normAgenda = loteAgenda.map((raw) => server.normalizeContact(raw, dddLote));
+assert(normAgenda[2].valid && normAgenda[2].whatsapp === '62981401032',
+  'celular sem DDD ganha o DDD do lote e fica válido');
+assert(normAgenda[3].valid && normAgenda[3].phone === '6232954553',
+  'fixo sem DDD ganha o DDD do lote e fica válido');
+assert(normAgenda[4].valid && normAgenda[4].whatsapp === '62981939867',
+  'celular antigo +55 DDD 8 dígitos ganha o 9');
+assert(normAgenda[4].errors.length === 0,
+  'mesmo número repetido não gera erro duplicado');
+assert(normAgenda[5].valid && normAgenda[5].errors.length === 0,
+  'número local duplicado do válido com DDD não gera erro');
+assert(server.normalizeImportedPhone('98140-1032') === null,
+  'sem DDD inferido, número local continua inválido (não chuta DDD)');
+
 rmSync(out, { recursive: true, force: true });
 console.log(`\n${passed}/${passed} PASS`);

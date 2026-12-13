@@ -39,6 +39,7 @@ import {
   classifyContacts,
   conflictsAgainst,
   findMatches,
+  inferDefaultDdd,
   normalizeContact,
   parseVCardText,
   type ExistingClientLite,
@@ -137,8 +138,11 @@ contactImportRouter.post(
       );
     }
 
-    const normalized = rawContacts.map(normalizeContact);
     const existing = await loadExistingClients();
+    // Agenda real tem muito número sem DDD: completa com o DDD
+    // predominante do lote/base (ex.: 62) em vez de marcar inválido.
+    const defaultDdd = inferDefaultDdd(rawContacts, existing);
+    const normalized = rawContacts.map((raw) => normalizeContact(raw, defaultDdd));
     const items = classifyContacts(normalized, existing);
     // Escopo da profissional (auditoria 2026-12-12, A2): ela só enxerga
     // o id de ficha que atende; fora do escopo, nem id nem nome —

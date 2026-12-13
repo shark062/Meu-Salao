@@ -101,11 +101,15 @@ function isMobile(digits: string): boolean {
  * além do padrão, aceita tronco 0, código de operadora (0 21 11 9…),
  * +55 com tronco e celular antigo de 8 dígitos começando 6–9 (ganha o 9).
  */
-export function normalizeImportedPhone(value: string): string | null {
+export function normalizeImportedPhone(
+  value: string,
+  defaultDdd?: string | null,
+): string | null {
   const direct = normalizePhoneBR(value, false);
   if (direct) return direct;
   let digits = value.replace(/\D/g, '');
-  if (digits.startsWith('55') && digits.length >= 14) digits = digits.slice(2);
+  // +55 com número completo ou antigo (55 + DDD + 8 dígitos).
+  if (digits.startsWith('55') && digits.length >= 12) digits = digits.slice(2);
   // 0 + operadora (2) + DDD (2) + número (8/9)
   if (digits.startsWith('0') && (digits.length === 13 || digits.length === 14)) {
     digits = digits.slice(3);
@@ -118,7 +122,47 @@ export function normalizeImportedPhone(value: string): string | null {
   if (digits.length === 10 && /^[6-9]/.test(digits.slice(2))) {
     return normalizePhoneBR(`${digits.slice(0, 2)}9${digits.slice(2)}`, false);
   }
+  // Número local salvo sem DDD (muito comum em agenda de salão):
+  // completa com o DDD predominante do lote/base, inferido antes.
+  if (defaultDdd && /^\d{2}$/.test(defaultDdd)) {
+    if (digits.length === 9 && digits.startsWith('9')) {
+      return normalizePhoneBR(`${defaultDdd}${digits}`, false);
+    }
+    if (digits.length === 8 && /^[2-5]/.test(digits)) {
+      return normalizePhoneBR(`${defaultDdd}${digits}`, false);
+    }
+    if (digits.length === 8 && /^[6-9]/.test(digits)) {
+      return normalizePhoneBR(`${defaultDdd}9${digits}`, false);
+    }
+  }
   return null;
+}
+
+/**
+ * DDD predominante dos telefones válidos do lote (e da base existente):
+ * é o DDD usado para completar números salvos sem DDD na agenda.
+ * Retorna null se não houver nenhum telefone válido para inferir.
+ */
+export function inferDefaultDdd(
+  rawContacts: RawContact[],
+  existing: ExistingClientLite[] = [],
+): string | null {
+  const counts = new Map<string, number>();
+  const add = (value: string | null | undefined) => {
+    if (!value) return;
+    const normalized = normalizeImportedPhone(value);
+    if (!normalized) return;
+    const ddd = normalized.slice(0, 2);
+    counts.set(ddd, (counts.get(ddd) ?? 0) + 1);
+  };
+  for (const raw of rawContacts) for (const phone of raw.phones) add(phone.value);
+  for (const client of existing) { add(client.phone); add(client.whatsapp); }
+  let best: string | null = null;
+  let bestCount = 0;
+  for (const [ddd, count] of counts) {
+    if (count > bestCount) { best = ddd; bestCount = count; }
+  }
+  return best;
 }
 
 /**
@@ -126,7 +170,10 @@ export function normalizeImportedPhone(value: string): string | null {
  * ou não há nenhum telefone/e-mail válido; telefones/e-mails inválidos
  * individuais viram `errors` sem invalidar o item se sobrar um canal.
  */
-export function normalizeContact(raw: RawContact): NormalizedContact {
+export function normalizeContact(
+  raw: RawContact,
+  defaultDdd?: string | null,
+): NormalizedContact {
   const errors = [...raw.errors];
   const name = normalizeName(raw.name);
   if (!name) errors.push('Nome ausente.');
@@ -136,10 +183,17 @@ export function normalizeContact(raw: RawContact): NormalizedContact {
   const phones: string[] = [];
   let whatsapp: string | null = null;
   let whatsappScore = -1;
+  const invalidPhones: string[] = [];
   for (const entry of raw.phones.slice(0, MAX_PHONES_PER_CONTACT)) {
-    const normalized = normalizeImportedPhone(entry.value);
+    const normalized = normalizeImportedPhone(entry.value, defaultDdd);
     if (!normalized) {
-      errors.push(`Telefone inválido ignorado: ${entry.value.slice(0, 40)}`);
+      // Sem repetir o mesmo número inválido nem reclamar de número
+      // local que já entrou válido com DDD neste mesmo contato.
+      const localDigits = entry.value.replace(/\D/g, '');
+      const alreadyValid = phones.some((p) => p.endsWith(localDigits));
+      if (!alreadyValid && !invalidPhones.includes(entry.value)) {
+        invalidPhones.push(entry.value);
+      }
       continue;
     }
     if (!phones.includes(normalized)) phones.push(normalized);
@@ -154,6 +208,11 @@ export function normalizeContact(raw: RawContact): NormalizedContact {
         whatsapp = normalized;
       }
     }
+  }
+  for (const value of invalidPhones) {
+    const localDigits = value.replace(/\D/g, '');
+    if (phones.some((p) => p.endsWith(localDigits))) continue;
+    errors.push(`Telefone inválido ignorado: ${value.slice(0, 40)}`);
   }
   if (raw.phones.length > MAX_PHONES_PER_CONTACT) {
     errors.push(`Mais de ${MAX_PHONES_PER_CONTACT} telefones: excedentes ignorados.`);
