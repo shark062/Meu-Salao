@@ -43,6 +43,17 @@ services:
         sync: false
       - key: EMAIL_FROM
         sync: false
+      # WhatsApp via Gupshup (coexistência: número continua no aplicativo
+      # WhatsApp Business). Passo a passo em docs/WHATSAPP.md.
+      # WHATSAPP_TOKEN = API key da Gupshup (nunca neste arquivo).
+      - key: WHATSAPP_PROVIDER
+        value: gupshup
+      - key: WHATSAPP_TOKEN
+        sync: false
+      - key: WHATSAPP_SOURCE_NUMBER
+        sync: false
+      - key: WHATSAPP_APP_NAME
+        sync: false
 
   - type: web
     name: meu-salao

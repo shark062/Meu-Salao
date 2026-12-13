@@ -9,9 +9,13 @@
  * volta null com o status HTTP na resposta).
  *
  * Variáveis:
- * - WhatsApp: WHATSAPP_TOKEN, WHATSAPP_PHONE_NUMBER_ID e, opcional,
- *   WHATSAPP_API_BASE_URL (padrão https://graph.facebook.com/v21.0; serve
- *   para apontar um servidor falso em teste local) e WHATSAPP_TIMEOUT_MS.
+ * - WhatsApp Meta direto: WHATSAPP_TOKEN + WHATSAPP_PHONE_NUMBER_ID.
+ * - WhatsApp via Gupshup (coexistência, número continua no aplicativo
+ *   WhatsApp Business): WHATSAPP_PROVIDER=gupshup, WHATSAPP_TOKEN=API key
+ *   da Gupshup, WHATSAPP_SOURCE_NUMBER=numero do salao com 55 e
+ *   WHATSAPP_APP_NAME=nome do app na Gupshup. Nesse modo o campo
+ *   providerTemplateName do modelo guarda o ID do template na Gupshup.
+ * - Opcional: WHATSAPP_API_BASE_URL (teste local) e WHATSAPP_TIMEOUT_MS.
  * - E-mail: SMTP_HOST, SMTP_PORT (587), SMTP_SECURE (true = TLS implícito,
  *   padrão em 465), SMTP_USER + SMTP_PASSWORD (ambos ou nenhum — relay sem
  *   auth é aceito), EMAIL_FROM. Legado aceito: SMTP_PASS / SMTP_FROM.
@@ -70,28 +74,44 @@ function sanitize(text: string): string {
 // ---------------------------------------------------------------------------
 
 interface WhatsappConfig {
+  provider: 'meta' | 'gupshup';
   token: string;
   phoneNumberId: string;
+  sourceNumber: string;
+  appName: string;
   baseUrl: string;
   timeoutMs: number;
 }
 
 function whatsappConfig(): { config: WhatsappConfig | null; missing: string[] } {
   const missing: string[] = [];
+  const provider = env('WHATSAPP_PROVIDER').toLowerCase() === 'gupshup'
+    ? 'gupshup' as const
+    : 'meta' as const;
   const token = env('WHATSAPP_TOKEN');
   const phoneNumberId = env('WHATSAPP_PHONE_NUMBER_ID');
+  const sourceNumber = env('WHATSAPP_SOURCE_NUMBER').replace(/\D/g, '');
+  const appName = env('WHATSAPP_APP_NAME');
   if (!token) missing.push('WHATSAPP_TOKEN');
-  if (!phoneNumberId) missing.push('WHATSAPP_PHONE_NUMBER_ID');
+  if (provider === 'gupshup') {
+    if (!sourceNumber) missing.push('WHATSAPP_SOURCE_NUMBER');
+    if (!appName) missing.push('WHATSAPP_APP_NAME');
+  } else if (!phoneNumberId) {
+    missing.push('WHATSAPP_PHONE_NUMBER_ID');
+  }
   if (missing.length > 0) return { config: null, missing };
   const timeout = Number(process.env.WHATSAPP_TIMEOUT_MS ?? 15_000);
   return {
     config: {
+      provider,
       token,
       phoneNumberId,
-      baseUrl: (env('WHATSAPP_API_BASE_URL') || 'https://graph.facebook.com/v21.0').replace(
-        /\/+$/,
-        '',
-      ),
+      sourceNumber,
+      appName,
+      baseUrl: (env('WHATSAPP_API_BASE_URL') ||
+        (provider === 'gupshup'
+          ? 'https://api.gupshup.io/wa/api/v1'
+          : 'https://graph.facebook.com/v21.0')).replace(/\/+$/, ''),
       timeoutMs: Number.isFinite(timeout) && timeout > 0 ? timeout : 15_000,
     },
     missing,
@@ -239,6 +259,9 @@ export async function sendWhatsapp(input: {
       response: {},
     };
   }
+  if (config.provider === 'gupshup') {
+    return sendWhatsappGupshup(config, to, input);
+  }
   const payload: Record<string, unknown> = input.template
     ? {
         messaging_product: 'whatsapp',
@@ -337,6 +360,88 @@ export async function sendWhatsapp(input: {
       subcode: errorObj.error_subcode ?? null,
       type: errorObj.type ?? null,
     },
+  };
+}
+
+/**
+ * Envio via Gupshup (parceiro oficial, coexistência): mesmo número no
+ * aplicativo WhatsApp Business e disparos pelo sistema. Template é
+ * identificado pelo ID da Gupshup (guardado em providerTemplateName);
+ * texto livre só dentro da janela de 24h, igual à Cloud API.
+ */
+async function sendWhatsappGupshup(
+  config: WhatsappConfig,
+  to: string,
+  input: { body: string; template?: WhatsappTemplateSend | null },
+): Promise<SendResult> {
+  const form = new URLSearchParams({
+    channel: 'whatsapp',
+    source: config.sourceNumber,
+    destination: to,
+    'src.name': config.appName,
+  });
+  let path = '/msg';
+  if (input.template) {
+    path = '/template/msg';
+    form.set('template', JSON.stringify({
+      id: input.template.name,
+      params: input.template.parameters,
+    }));
+  } else {
+    form.set('message', JSON.stringify({ type: 'text', text: input.body }));
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${config.baseUrl}${path}`, {
+      method: 'POST',
+      headers: {
+        apikey: config.token,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: form.toString(),
+      signal: AbortSignal.timeout(config.timeoutMs),
+    });
+  } catch (err) {
+    return {
+      ok: false,
+      providerMessageId: null,
+      error: sanitize(
+        `Falha de rede ao chamar a Gupshup: ${err instanceof Error ? err.message : String(err)}`,
+      ),
+      permanent: false,
+      statusCode: null,
+      response: {},
+    };
+  }
+  const text = await response.text().catch(() => '');
+  let json: Record<string, unknown> = {};
+  try {
+    json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    json = { raw: text.slice(0, 500) };
+  }
+  const status = typeof json.status === 'string' ? json.status : '';
+  if (response.ok && (status === 'submitted' || status === 'success' || json.messageId)) {
+    return {
+      ok: true,
+      providerMessageId: typeof json.messageId === 'string' ? json.messageId : null,
+      error: null,
+      permanent: false,
+      statusCode: response.status,
+      response: { status: response.status, provider: 'gupshup', gupshupStatus: status || null },
+    };
+  }
+  const detail =
+    (typeof json.message === 'string' && json.message) ||
+    (typeof json.error === 'string' && json.error) ||
+    `HTTP ${response.status}`;
+  return {
+    ok: false,
+    providerMessageId: null,
+    error: sanitize(`Gupshup recusou o envio: ${detail}`),
+    permanent: response.status >= 400 && response.status < 500 && response.status !== 429,
+    statusCode: response.status,
+    response: { status: response.status, provider: 'gupshup', gupshupStatus: status || null },
   };
 }
 
