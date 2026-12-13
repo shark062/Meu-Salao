@@ -113,6 +113,13 @@ export function Modal({ title, onClose, children, wide = false }: {
   title: string; onClose: () => void; children: ReactNode; wide?: boolean;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
+  // onClose costuma vir inline (função nova a cada render da página).
+  // Se o efeito de foco dependesse dele, cada tecla digitada num campo
+  // do modal reexecutaria o efeito, roubaria o foco do input e fecharia
+  // o teclado do celular. Por isso o efeito roda só na abertura e o
+  // Escape chama a versão mais recente via ref.
+  const onCloseRef = useRef(onClose);
+  useEffect(() => { onCloseRef.current = onClose; });
   useEffect(() => {
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const box = boxRef.current;
@@ -121,7 +128,7 @@ export function Modal({ title, onClose, children, wide = false }: {
     ) ?? [])].filter((el) => el.offsetParent !== null || el === document.activeElement);
     (focusables()[0] ?? box)?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); onClose(); return; }
+      if (e.key === 'Escape') { e.stopPropagation(); onCloseRef.current(); return; }
       if (e.key !== 'Tab') return;
       const items = focusables();
       if (!items.length) return;
@@ -136,7 +143,9 @@ export function Modal({ title, onClose, children, wide = false }: {
       document.body.style.overflow = '';
       previouslyFocused?.focus?.();
     };
-  }, [onClose]);
+    // Só na abertura/fechamento do modal — nunca a cada render/tecla.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Portal no body: páginas usam anim-rise (transform retido), o que criaria
   // um containing block/stacking context e deixaria um modal fixed preso
   // atrás do cabeçalho sticky. Fora da árvore da página, o diálogo sempre
