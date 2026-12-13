@@ -6,9 +6,10 @@ import {
 } from '../lib/api';
 import { errMsg, maskPhone } from '../lib/format';
 import {
-  EXPORT_STEPS, chunkContacts, contactsFileAccept, decodeContactsFile,
-  detectContactPicker, detectPlatform, parseContactsCsv, pickContacts,
-  pickerProperties, prepareVcfBatches, resolveImportRoute,
+  EXPORT_STEPS, chromeIntentUrl, chunkContacts, contactsFileAccept,
+  decodeContactsFile, detectContactPicker, detectPlatform,
+  parseContactsCsv, pickContacts, pickerProperties, prepareVcfBatches,
+  resolveImportRoute,
 } from '../lib/contact-import-client';
 import { EmptyState, ErrorBox, GlassCard, Loading, Notice, PageTitle } from '../components/ui';
 
@@ -138,8 +139,8 @@ export function ContactImportPage() {
       } else if (outcome.kind === 'cancelled') {
         setNotice('Seleção cancelada — nenhum contato foi importado.');
       } else {
-        // Bloqueado ou não suportado: o próximo toque no mesmo botão
-        // abre automaticamente o arquivo da agenda.
+        // Bloqueado ou não suportado: o botão continua tentando abrir
+        // a agenda no próximo toque (nunca cai em fotos/vídeos).
         setPickerGone(true);
         setError(outcome.message);
       }
@@ -148,11 +149,18 @@ export function ContactImportPage() {
     } finally { setBusy(''); }
   }
 
-  /** Botão único: executa a rota detectada, sem o usuário escolher. */
+  /**
+   * Botão único: com seletor nativo abre a agenda; no Android sem
+   * seletor (Samsung Internet etc.) abre o site no Chrome, que é quem
+   * acessa a agenda — nunca o seletor de fotos/vídeos. Arquivo só
+   * pelo link explícito abaixo do botão.
+   */
   function handleImportClick() {
     if (busy) return;
     if (route === 'native') void fromNativePicker();
-    else fileRef.current?.click();
+    else if (platform === 'android') {
+      window.location.href = chromeIntentUrl(window.location.host);
+    } else fileRef.current?.click();
   }
 
   async function fromFile(file: File | undefined) {
@@ -257,29 +265,45 @@ export function ContactImportPage() {
             <BookUser size={19} aria-hidden />
             Importar contatos
           </button>
-          {route === 'file' && (
-            <>
-              <p className="text-muted text-sm mt-3">
-                {platform === 'android'
-                  ? 'Este navegador não abre a agenda direto. Para importar da agenda, abra o app no Chrome; ou escolha o arquivo .vcf/.csv exportado da agenda.'
-                  : 'Neste aparelho, escolha o arquivo de contatos exportado da agenda.'}
-              </p>
-              <button type="button"
-                className="text-gold text-sm underline underline-offset-4 mt-1 min-h-11 px-2"
-                aria-expanded={showHelp}
-                onClick={() => setShowHelp((v) => !v)}>
-                como exportar?
-              </button>
-              {showHelp && (
-                <div className="text-left mt-1 max-w-md">
-                  <p className="font-semibold text-sm">{EXPORT_STEPS[platform].title}</p>
-                  <ol className="text-muted text-sm mt-1 list-decimal pl-5 flex flex-col gap-1">
-                    {EXPORT_STEPS[platform].steps.map((step) => <li key={step}>{step}</li>)}
-                  </ol>
-                </div>
-              )}
-            </>
+          {platform === 'android' && picker.kind !== 'available' && (
+            <p className="text-muted text-sm mt-3">
+              Este navegador não abre a agenda direto. Toque em "Importar
+              contatos" para abrir no Chrome e importar da agenda.
+            </p>
           )}
+          {route === 'file' && platform !== 'android' && (
+            <p className="text-muted text-sm mt-3">
+              Neste aparelho, escolha o arquivo de contatos exportado da agenda.
+            </p>
+          )}
+          <button type="button"
+            className="text-gold text-sm underline underline-offset-4 mt-1 min-h-11 px-2"
+            onClick={() => fileRef.current?.click()}>
+            ou usar arquivo exportado (.vcf/.csv)
+          </button>
+          <button type="button"
+            className="text-gold text-sm underline underline-offset-4 min-h-11 px-2"
+            aria-expanded={showHelp}
+            onClick={() => setShowHelp((v) => !v)}>
+            como exportar?
+          </button>
+          {showHelp && (
+            <div className="text-left mt-1 max-w-md">
+              <p className="font-semibold text-sm">{EXPORT_STEPS[platform].title}</p>
+              <ol className="text-muted text-sm mt-1 list-decimal pl-5 flex flex-col gap-1">
+                {EXPORT_STEPS[platform].steps.map((step) => <li key={step}>{step}</li>)}
+              </ol>
+            </div>
+          )}
+          <p className="text-muted text-xs mt-2">
+            Diagnóstico: agenda={picker.kind} · aparelho={platform} ·{' '}
+            {/SamsungBrowser/i.test(navigator.userAgent)
+              ? 'Samsung Internet'
+              : /Chrome/i.test(navigator.userAgent) ? 'Chrome' : 'outro navegador'}
+            {' · '}
+            {window.matchMedia('(display-mode: standalone)').matches
+              ? 'app instalado' : 'navegador'}
+          </p>
         </div>
         {/* accept vCard/CSV: sem ele o Android abre fotos/vídeos em vez
             dos documentos. Só no iPhone fica sem accept (.vcf cinza). */}

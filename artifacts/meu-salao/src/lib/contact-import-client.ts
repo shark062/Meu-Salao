@@ -58,15 +58,16 @@ export function detectContactPicker(
 export type ImportRoute = 'native' | 'file';
 
 /**
- * Rota automática do botão único "Importar contatos": o usuário não
- * escolhe nada — com seletor nativo abre a agenda; sem ele (ou se o
- * seletor falhou/bloqueou numa tentativa anterior), abre o arquivo.
+ * Rota automática do botão único "Importar contatos": com seletor
+ * nativo, o botão SEMPRE tenta abrir a agenda — mesmo se uma tentativa
+ * anterior falhou/bloqueou. Cair para o arquivo no toque seguinte é o
+ * que abria fotos/vídeos no Android. Arquivo é só link explícito.
  */
 export function resolveImportRoute(
   support: PickerSupport,
-  pickerGone = false,
+  _pickerGone = false,
 ): ImportRoute {
-  return support.kind === 'available' && !pickerGone ? 'native' : 'file';
+  return support.kind === 'available' ? 'native' : 'file';
 }
 
 /** Propriedades pedidas ao seletor, filtradas pelo que ele suporta. */
@@ -110,7 +111,7 @@ export type PickerOutcome =
   | { kind: 'retry'; message: string; properties: string[] };
 
 const VCF_HINT =
-  'Toque de novo em "Importar contatos" e escolha o arquivo de contatos exportado da agenda.';
+  'Toque de novo em "Importar contatos" para tentar abrir a agenda, ou use o link de arquivo exportado abaixo do botão.';
 
 /** Traduz a rejeição do seletor nativo em resultado claro para a tela. */
 export function pickerErrorOutcome(error: unknown): PickerOutcome {
@@ -124,18 +125,18 @@ export function pickerErrorOutcome(error: unknown): PickerOutcome {
       kind: 'blocked',
       message:
         'O navegador bloqueou o acesso à agenda (permissão negada ou página fora de contexto seguro). ' +
-        VCF_HINT,
+        VCF_HINT + (name ? ` [${name}]` : ''),
     };
   }
   if (name === 'NotSupportedError' || name === 'TypeError') {
     return {
       kind: 'unsupported',
-      message: 'Este navegador não oferece o seletor de contatos. ' + VCF_HINT,
+      message: 'Este navegador não oferece o seletor de contatos. ' + VCF_HINT + (name ? ` [${name}]` : ''),
     };
   }
   return {
     kind: 'blocked',
-    message: 'Não foi possível abrir a agenda neste navegador. ' + VCF_HINT,
+    message: 'Não foi possível abrir a agenda neste navegador. ' + VCF_HINT + (name ? ` [${name}]` : ''),
   };
 }
 
@@ -357,9 +358,19 @@ export function detectPlatform(userAgent: string, maxTouchPoints = 0): Platform 
  */
 export function contactsFileAccept(platform: Platform): string | undefined {
   if (platform === 'iphone') return undefined;
-  // Android/Samsung: use extensions only. Unknown vCard MIME types can
-  // make some Android choosers fall back to camera/gallery providers.
+  // Só extensões: MIME vCard desconhecido faz alguns seletores do
+  // Android/Samsung caírem para câmera/galeria.
   return '.vcf,.csv';
+}
+
+/**
+ * URL intent do Android para abrir o site no Chrome (único navegador
+ * que abre a agenda direto de forma confiável). Usada quando o
+ * navegador atual (ex.: Samsung Internet) não expõe o Contact Picker.
+ */
+export function chromeIntentUrl(host: string): string {
+  const fallback = encodeURIComponent(`https://${host}/`);
+  return `intent://${host}/#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${fallback};end`;
 }
 
 export const EXPORT_STEPS: Record<Platform, { title: string; steps: string[] }> = {

@@ -79,7 +79,7 @@ assert((await client.pickContacts(abort)).kind === 'cancelled', 'cancelar não v
 const denied = { select: async () => { const e = new Error('x'); e.name = 'NotAllowedError'; throw e; } };
 const deniedOut = await client.pickContacts(denied);
 assert(deniedOut.kind === 'blocked' && deniedOut.message.includes('Importar contatos'),
-  'permissão negada: mensagem curta, próximo toque abre o arquivo');
+  'permissão negada: mensagem curta com código, próximo toque tenta a agenda de novo');
 const empty = { select: async () => [] };
 assert((await client.pickContacts(empty)).kind === 'empty', 'seleção vazia avisa, não é botão morto');
 
@@ -90,8 +90,8 @@ assert(client.resolveImportRoute(client.detectContactPicker({}, true)) === 'file
   'sem seletor nativo (iPhone/Firefox/computador): botão abre o arquivo direto');
 assert(client.resolveImportRoute(client.detectContactPicker({}, false)) === 'file',
   'sem contexto seguro: botão abre o arquivo direto');
-assert(client.resolveImportRoute(client.detectContactPicker({ contacts: manager }, true), true) === 'file',
-  'seletor bloqueado numa tentativa: próximo toque cai no arquivo sozinho');
+assert(client.resolveImportRoute(client.detectContactPicker({ contacts: manager }, true), true) === 'native',
+  'seletor bloqueado numa tentativa: próximo toque tenta a agenda de novo, nunca fotos/vídeos');
 
 // --- Interface: um botão só, sem abas nem passo a passo exposto ---
 const page = readFileSync(join(root, 'artifacts/meu-salao/src/pages/ContactImport.tsx'), 'utf8');
@@ -100,6 +100,10 @@ assert((page.match(/Importar contatos/g) ?? []).length >= 1 && page.includes('on
 assert(!page.includes('role="tablist"') && !page.includes('Importar da agenda')
   && !page.includes('Escolher arquivo da agenda') && !page.includes('Ir para o arquivo'),
   'sem abas Computador/iPhone/Android e sem botões concorrentes');
+assert(page.includes('ou usar arquivo exportado (.vcf/.csv)'),
+  'arquivo só pelo link explícito abaixo do botão');
+assert(page.includes('Diagnóstico: agenda='),
+  'tela mostra diagnóstico do seletor/navegador para suporte');
 assert(page.includes('como exportar?') && page.includes('showHelp &&'),
   'ajuda de exportação só atrás do link discreto, escondida por padrão');
 assert(page.includes('Neste aparelho, escolha o arquivo de contatos exportado da agenda.'),
@@ -112,10 +116,14 @@ assert(client.detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64)') === 'deskto
 assert(client.detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X)', 5) === 'iphone', 'iPad como Mac com toque');
 // Sem accept o Android abre fotos/vídeos; com accept vCard/CSV abre documentos.
 assert(client.contactsFileAccept('android') === '.vcf,.csv'
-  && !client.contactsFileAccept('android').includes('image')
-  && !client.contactsFileAccept('android').includes('text/'),
-  'Android: seletor restrito às extensões VCF/CSV, sem abrir câmera/galeria por MIME desconhecido');
-assert(client.contactsFileAccept('desktop').includes('text/csv'), 'desktop: accept CSV');
+  && !client.contactsFileAccept('android').includes('image'),
+  'Android: accept só extensões .vcf/.csv, sem fotos/vídeos');
+assert(client.chromeIntentUrl('meu-salao.onrender.com').startsWith(
+  'intent://meu-salao.onrender.com/#Intent;scheme=https;package=com.android.chrome;'),
+  'botão abre o site no Chrome via intent do Android');
+assert(page.includes('chromeIntentUrl(window.location.host)'),
+  'Android sem seletor nativo: botão principal abre no Chrome, não fotos/vídeos');
+assert(client.contactsFileAccept('desktop') === '.vcf,.csv', 'desktop: accept .vcf/.csv');
 assert(client.contactsFileAccept('iphone') === undefined,
   'iPhone: sem accept para o .vcf não ficar inescolhível');
 assert(page.includes('accept={contactsFileAccept(platform)}'),
