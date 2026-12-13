@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { BookUser, ChevronLeft, ChevronRight, History, MessageCircle, Plus, UserRound } from 'lucide-react';
+import { BookUser, CheckSquare, ChevronLeft, ChevronRight, History, MessageCircle, Plus, Trash2, UserRound, X } from 'lucide-react';
 import { api } from '../lib/api';
 import {
   createAdminClient, fetchAdminClient, fetchAdminClients, fetchClientHistory, patchAdminClient,
@@ -37,6 +37,10 @@ export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => vo
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
   const [historyError, setHistoryError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [linkRequests, setLinkRequests] = useState<Array<{
     id: number; userName: string; userEmail: string;
     clientName: string; clientEmail: string | null; clientWhatsapp: string | null;
@@ -142,6 +146,37 @@ export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => vo
     }
   }
 
+  function toggleSelected(id: number, on: boolean) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id); else next.delete(id);
+      return next;
+    });
+  }
+
+  async function deleteSelected() {
+    if (!selectedIds.size || deleting) return;
+    setDeleting(true);
+    try {
+      const r = await api<{ deleted: number; deactivated: number }>(
+        '/api/admin/clients/bulk-delete',
+        { method: 'POST', body: { ids: [...selectedIds] } },
+      );
+      show(
+        `${r.deleted} cliente(s) apagada(s)` +
+        (r.deactivated
+          ? `; ${r.deactivated} com histórico/conta foram desativadas (histórico preservado).`
+          : '.'),
+      );
+      setConfirmDelete(false);
+      setSelectedIds(new Set());
+      setSelectMode(false);
+      setTick((t) => t + 1);
+    } catch (e) {
+      show(errMsg(e), 'error');
+    } finally { setDeleting(false); }
+  }
+
   return (
     <div className="anim-rise">
       <PageTitle title="Clientes"
@@ -162,7 +197,35 @@ export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => vo
             <BookUser size={18} aria-hidden /> Importar contatos
           </button>
         )}
+        <button type="button" className="btn-ghost shrink-0"
+          onClick={() => { setSelectMode((v) => !v); setSelectedIds(new Set()); }}>
+          {selectMode ? <X size={18} aria-hidden /> : <CheckSquare size={18} aria-hidden />}
+          {selectMode ? 'Cancelar seleção' : 'Selecionar'}
+        </button>
       </div>
+
+      {selectMode && (
+        <div className="flex flex-wrap items-center gap-2 mb-5">
+          <span className="text-muted text-sm" role="status">
+            {selectedIds.size} selecionada(s) nesta página
+          </span>
+          <button type="button" className="btn-ghost !min-h-11 text-sm"
+            onClick={() => setSelectedIds(new Set(items.flatMap((c) => c.id === null ? [] : [Number(c.id)])))}>
+            Selecionar todas da página
+          </button>
+          <button type="button" className="btn-ghost !min-h-11 text-sm"
+            onClick={() => setSelectedIds(new Set())}>
+            Desmarcar
+          </button>
+          <span className="flex-1" />
+          <button type="button" className="btn-ghost !min-h-11 text-sm"
+            disabled={!selectedIds.size}
+            style={{ color: 'var(--danger)' }}
+            onClick={() => setConfirmDelete(true)}>
+            <Trash2 size={16} aria-hidden /> Apagar selecionadas ({selectedIds.size})
+          </button>
+        </div>
+      )}
 
       {linkRequests.length > 0 && (
         <GlassCard className="!p-4 mb-5">
@@ -200,6 +263,15 @@ export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => vo
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {items.map((c) => (
                 <GlassCard key={String(c.id)} className={`!p-4 glass-hover ${c.isActive ? '' : 'opacity-60'}`}>
+                  {selectMode && c.id !== null && (
+                    <label className="flex items-center gap-2 min-h-11 cursor-pointer mb-1">
+                      <input type="checkbox" className="accent-[#C5A15B] w-6 h-6"
+                        checked={selectedIds.has(Number(c.id))}
+                        aria-label={`Selecionar ${c.name} para apagar`}
+                        onChange={(e) => toggleSelected(Number(c.id), e.target.checked)} />
+                      <span className="text-sm text-muted">Selecionar para apagar</span>
+                    </label>
+                  )}
                   <button type="button" className="w-full text-left cursor-pointer"
                     onClick={() => void openClient(c)} aria-label={`Abrir ficha de ${c.name}`}>
                     <span className="flex items-center gap-3">
@@ -318,6 +390,23 @@ export function ClientsAdminPage({ navigate }: { navigate?: (view: string) => vo
                 )}
             </div>
           )}
+        </Modal>
+      )}
+      {confirmDelete && (
+        <Modal onClose={() => setConfirmDelete(false)} title="Apagar clientes selecionadas?">
+          <p className="text-muted">
+            {selectedIds.size} cliente(s) serão apagadas de uma vez. Quem tiver
+            agendamento ou conta no app não é apagada de verdade: é desativada
+            e o histórico fica preservado.
+          </p>
+          <div className="flex flex-col-reverse sm:flex-row gap-3 mt-5">
+            <button type="button" className="btn-ghost flex-1" disabled={deleting}
+              onClick={() => setConfirmDelete(false)}>Cancelar</button>
+            <button type="button" className="btn-gold flex-1" disabled={deleting}
+              onClick={() => void deleteSelected()}>
+              {deleting ? 'Apagando…' : `Apagar ${selectedIds.size} cliente(s)`}
+            </button>
+          </div>
         </Modal>
       )}
       {toast}

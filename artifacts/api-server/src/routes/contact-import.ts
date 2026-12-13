@@ -275,226 +275,308 @@ contactImportRouter.post(
   asyncHandler(async (req, res) => {
     const me = authUser(req);
     const body = parseBody(importSchema, req);
-    const results: ImportResult[] = [];
+    const isProfessional = me.role === 'professional';
+    const results: ImportResult[] = new Array(body.items.length);
 
-    // Sequencial, transação por item: um item que falha não derruba os
-    // demais, e o criado no item anterior já conta na dedupe do próximo.
-    for (let index = 0; index < body.items.length; index++) {
-      const { contact, action, existingClientId } = normalizeImportItem(
-        body.items[index],
-      );
-      if (!action) {
-        results.push({
-          index,
-          status: 'error',
-          clientId: null,
-          message: 'Ação inválida: use create, update_missing ou skip.',
-        });
-        continue;
-      }
-      if (action === 'skip') {
-        results.push({
-          index,
-          status: 'skipped',
-          clientId: me.role === 'professional' ? null : existingClientId,
-          message: 'Item ignorado pela seleção.',
-        });
-        continue;
-      }
-      if (!contact.valid) {
-        results.push({
-          index,
-          status: 'error',
-          clientId: null,
-          message: contact.errors.join(' ') || 'Contato inválido.',
-        });
-        continue;
-      }
+    // Lote inteiro numa transação só: trava uma vez, carrega a base uma
+    // vez, deduplica em memória e insere as novas em bloco. Antes era
+    // uma transação + leitura da base inteira POR ITEM (mil itens =
+    // mil leituras), o que deixava a importação muito lenta.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(727001)`);
+      const existing = await loadExistingClients(tx);
+      const indexByKey = buildExistingIndex(existing);
+      const attended =
+        isProfessional && req.linkedProfessional
+          ? await attendedClientIds(tx, req.linkedProfessional.id)
+          : null;
+      const leakId = (id: number) =>
+        attended && !attended.has(id) ? null : id;
+      const addToIndex = (client: ExistingClientLite) => {
+        for (const phone of [client.phone, client.whatsapp]) {
+          if (!phone) continue;
+          const list = indexByKey.byPhone.get(phone) ?? [];
+          if (!list.some((c) => c.id === client.id)) list.push(client);
+          indexByKey.byPhone.set(phone, list);
+        }
+        const email = client.email?.trim().toLowerCase();
+        if (email) {
+          const list = indexByKey.byEmail.get(email) ?? [];
+          if (!list.some((c) => c.id === client.id)) list.push(client);
+          indexByKey.byEmail.set(email, list);
+        }
+      };
 
-      try {
-        const result = await db.transaction(async (tx): Promise<ImportResult> => {
-          // Serializa importações concorrentes: dedupe+insert atômicos
-          // em relação a outro lote rodando ao mesmo tempo.
-          await tx.execute(sql`SELECT pg_advisory_xact_lock(727001)`);
-          const existing = await loadExistingClients(tx);
-          const indexByKey = buildExistingIndex(existing);
-          const { matches } = findMatches(contact, indexByKey);
-          // Escopo da profissional (A2): update_missing só em cliente
-          // que ela atende, nunca preenche e-mail, e conflito fora do
-          // escopo não vaza nome/id da ficha.
-          const isProfessional = me.role === 'professional';
-          const attended =
-            isProfessional && req.linkedProfessional
-              ? await attendedClientIds(tx, req.linkedProfessional.id)
-              : null;
-          const leakId = (id: number) =>
-            attended && !attended.has(id) ? null : id;
+      interface PendingCreate {
+        index: number;
+        contact: NormalizedContact;
+        placeholder: ExistingClientLite;
+      }
+      interface PendingUpdate {
+        index: number;
+        target: ExistingClientLite;
+        patch: { phone?: string; whatsapp?: string; email?: string };
+        divergent: string[];
+      }
+      const creates: PendingCreate[] = [];
+      const updates: PendingUpdate[] = [];
 
-          if (action === 'create') {
-            if (matches.length > 0) {
-              const match = matches[0]!;
-              return {
-                index,
-                status: 'conflict',
-                clientId: leakId(match.id),
-                message: isProfessional
-                  ? 'Já existe ficha com este telefone/e-mail. Nada foi duplicado.'
-                  : `Já existe ficha com este telefone/e-mail: ${match.name} (ficha ${match.id}). Nada foi duplicado.`,
-              };
-            }
-            const [created] = await tx
-              .insert(clientsTable)
-              .values({
-                name: contact.name!,
-                phone: contact.phone,
-                whatsapp: contact.whatsapp,
-                email: contact.email,
-                isActive: true,
-              })
-              .returning({ id: clientsTable.id });
-            return {
-              index,
-              status: 'created',
-              clientId: created?.id ?? null,
-              message: 'Cliente criada a partir do contato.',
+      for (let index = 0; index < body.items.length; index++) {
+        const { contact, action, existingClientId } = normalizeImportItem(
+          body.items[index],
+        );
+        if (!action) {
+          results[index] = {
+            index, status: 'error', clientId: null,
+            message: 'Ação inválida: use create, update_missing ou skip.',
+          };
+          continue;
+        }
+        if (action === 'skip') {
+          results[index] = {
+            index, status: 'skipped',
+            clientId: isProfessional ? null : existingClientId,
+            message: 'Item ignorado pela seleção.',
+          };
+          continue;
+        }
+        if (!contact.valid) {
+          results[index] = {
+            index, status: 'error', clientId: null,
+            message: contact.errors.join(' ') || 'Contato inválido.',
+          };
+          continue;
+        }
+
+        const { matches } = findMatches(contact, indexByKey);
+
+        if (action === 'create') {
+          if (matches.length > 0) {
+            const match = matches[0]!;
+            results[index] = {
+              index, status: 'conflict',
+              // Ficha criada neste mesmo lote ainda não tem id real;
+              // preenchido depois da inserção em bloco.
+              clientId: match.id > 0 ? leakId(match.id) : null,
+              message: isProfessional
+                ? 'Já existe ficha com este telefone/e-mail. Nada foi duplicado.'
+                : `Já existe ficha com este telefone/e-mail: ${match.name}. Nada foi duplicado.`,
             };
+            continue;
           }
+          const placeholder: ExistingClientLite = {
+            id: -(index + 1),
+            name: contact.name!,
+            phone: contact.phone,
+            whatsapp: contact.whatsapp,
+            email: contact.email,
+          };
+          existing.push(placeholder);
+          addToIndex(placeholder);
+          creates.push({ index, contact, placeholder });
+          continue;
+        }
 
-          // update_missing: alvo indicado ou identificado pela dedupe.
-          let target: ExistingClientLite | undefined;
-          if (existingClientId != null) {
-            target = existing.find((c) => c.id === existingClientId);
-            if (!target) {
-              return {
-                index,
-                status: 'error',
-                clientId: null,
-                message: 'Cliente existente indicada não foi encontrada.',
-              };
-            }
-            if (attended && !attended.has(target.id)) {
-              return {
-                index, status: 'conflict', clientId: null,
-                message: 'Você só pode atualizar fichas de clientes que atende. Nada foi alterado.',
-              };
-            }
-            if (me.role !== 'admin' && !matches.some((c) => c.id === target!.id)) {
-              return {
-                index, status: 'conflict', clientId: leakId(target.id),
-                message: 'O contato não corresponde à ficha indicada. Nada foi alterado.',
-              };
-            }
-            const other = matches.find((c) => c.id !== target!.id);
-            if (other) {
-              return {
-                index,
-                status: 'conflict',
-                clientId: leakId(target.id),
-                message: isProfessional
-                  ? 'Telefone/e-mail pertence a outra ficha. Nada foi alterado.'
-                  : `Telefone/e-mail pertence a outra ficha: ${other.name} (ficha ${other.id}). Nada foi alterado.`,
-              };
-            }
-          } else if (matches.length === 1) {
-            target = matches[0];
-          } else if (matches.length > 1) {
-            return {
-              index,
-              status: 'conflict',
-              clientId: leakId(matches[0]!.id),
-              message:
-                'Telefone e e-mail pertencem a fichas diferentes. Nada foi alterado.',
-            };
-          }
+        // update_missing: alvo indicado ou identificado pela dedupe.
+        let target: ExistingClientLite | undefined;
+        if (existingClientId != null) {
+          target = existing.find((c) => c.id === existingClientId);
           if (!target) {
-            return {
-              index,
-              status: 'error',
-              clientId: null,
-              message:
-                'Nenhuma cliente existente identificada para preencher. Use create para cadastrar.',
+            results[index] = {
+              index, status: 'error', clientId: null,
+              message: 'Cliente existente indicada não foi encontrada.',
             };
+            continue;
           }
           if (attended && !attended.has(target.id)) {
-            return {
-              index,
-              status: 'conflict',
-              clientId: null,
+            results[index] = {
+              index, status: 'conflict', clientId: null,
               message: 'Você só pode atualizar fichas de clientes que atende. Nada foi alterado.',
             };
+            continue;
           }
-
-          const patch: { phone?: string; whatsapp?: string; email?: string } = {};
-          if (!target.phone && contact.phone) patch.phone = contact.phone;
-          if (!target.whatsapp && contact.whatsapp) {
-            patch.whatsapp = contact.whatsapp;
-          }
-          // E-mail nunca é preenchido pela importação da profissional
-          // (A2: era o elo que permitia envenenar a ficha). Admin pode.
-          if (!isProfessional && !target.email && contact.email) {
-            patch.email = contact.email;
-          }
-
-          const divergent = conflictsAgainst(contact, target)
-            .filter((c) => c.field !== 'name')
-            .map((c) => c.field);
-          if (Object.keys(patch).length === 0) {
-            return {
-              index,
-              status: divergent.length > 0 ? 'conflict' : 'skipped',
-              clientId: target.id,
-              message:
-                divergent.length > 0
-                  ? `Nada preenchido: ${divergent.join(', ')} já existe diferente na ficha e não foi sobrescrito.`
-                  : 'Nada para preencher: a ficha já tem esses dados.',
+          if (me.role !== 'admin' && !matches.some((c) => c.id === target!.id)) {
+            results[index] = {
+              index, status: 'conflict', clientId: leakId(target.id),
+              message: 'O contato não corresponde à ficha indicada. Nada foi alterado.',
             };
+            continue;
           }
-          const [updated] = await tx
-            .update(clientsTable)
-            .set(patch)
-            .where(eq(clientsTable.id, target.id))
-            .returning();
-          // Conta vinculada: preenche só o que estiver vazio lá também.
-          if (updated?.userId != null) {
-            await tx.execute(
-              sql`UPDATE users SET
-                    phone = COALESCE(phone, ${patch.phone ?? null}),
-                    whatsapp = COALESCE(whatsapp, ${patch.whatsapp ?? null})
-                  WHERE id = ${updated.userId}`,
-            );
+          const other = matches.find((c) => c.id !== target!.id);
+          if (other) {
+            results[index] = {
+              index, status: 'conflict', clientId: leakId(target.id),
+              message: isProfessional
+                ? 'Telefone/e-mail pertence a outra ficha. Nada foi alterado.'
+                : `Telefone/e-mail pertence a outra ficha: ${other.name}. Nada foi alterado.`,
+            };
+            continue;
           }
-          return {
+        } else if (matches.length === 1) {
+          target = matches[0];
+        } else if (matches.length > 1) {
+          results[index] = {
+            index, status: 'conflict',
+            clientId: matches[0]!.id > 0 ? leakId(matches[0]!.id) : null,
+            message: 'Telefone e e-mail pertencem a fichas diferentes. Nada foi alterado.',
+          };
+          continue;
+        }
+        if (!target) {
+          results[index] = {
+            index, status: 'error', clientId: null,
+            message: 'Nenhuma cliente existente identificada para preencher. Use create para cadastrar.',
+          };
+          continue;
+        }
+        if (target.id < 0) {
+          // Duplicado de contato criado neste lote: nada a preencher.
+          results[index] = {
+            index, status: 'skipped', clientId: null,
+            message: 'Duplicado de outro contato deste lote. Nada foi duplicado.',
+          };
+          continue;
+        }
+        if (attended && !attended.has(target.id)) {
+          results[index] = {
+            index, status: 'conflict', clientId: null,
+            message: 'Você só pode atualizar fichas de clientes que atende. Nada foi alterado.',
+          };
+          continue;
+        }
+
+        const patch: PendingUpdate['patch'] = {};
+        if (!target.phone && contact.phone) patch.phone = contact.phone;
+        if (!target.whatsapp && contact.whatsapp) patch.whatsapp = contact.whatsapp;
+        // E-mail nunca é preenchido pela importação da profissional.
+        if (!isProfessional && !target.email && contact.email) {
+          patch.email = contact.email;
+        }
+        const divergent = conflictsAgainst(contact, target)
+          .filter((c) => c.field !== 'name')
+          .map((c) => c.field);
+        if (Object.keys(patch).length === 0) {
+          results[index] = {
             index,
-            status: 'updated',
+            status: divergent.length > 0 ? 'conflict' : 'skipped',
             clientId: target.id,
+            message: divergent.length > 0
+              ? `Nada preenchido: ${divergent.join(', ')} já existe diferente na ficha e não foi sobrescrito.`
+              : 'Nada para preencher: a ficha já tem esses dados.',
+          };
+          continue;
+        }
+        // Reflete já em memória p/ o próximo item deduplicar certo.
+        Object.assign(target, patch);
+        addToIndex(target);
+        updates.push({ index, target, patch, divergent });
+      }
+
+      // Inserção em bloco das novas (blocos de 500).
+      for (let i = 0; i < creates.length; i += 500) {
+        const chunk = creates.slice(i, i + 500);
+        try {
+          const inserted = await tx.transaction(async (sp) =>
+            sp
+              .insert(clientsTable)
+              .values(
+                chunk.map(({ contact }) => ({
+                  name: contact.name!,
+                  phone: contact.phone,
+                  whatsapp: contact.whatsapp,
+                  email: contact.email,
+                  isActive: true,
+                })),
+              )
+              .returning({ id: clientsTable.id }),
+          );
+          chunk.forEach((pending, j) => {
+            const id = inserted[j]?.id ?? null;
+            if (id != null) pending.placeholder.id = id;
+            results[pending.index] = {
+              index: pending.index, status: 'created', clientId: id,
+              message: 'Cliente criada a partir do contato.',
+            };
+          });
+        } catch (err) {
+          // Bloco falhou: tenta uma a uma p/ um item ruim não derrubar os demais.
+          console.error(JSON.stringify({
+            level: 'error', event: 'clients.import_bulk_failed',
+            error: safeErrorMessage(err),
+          }));
+          for (const pending of chunk) {
+            try {
+              const [created] = await tx.transaction(async (sp) =>
+                sp
+                  .insert(clientsTable)
+                  .values({
+                    name: pending.contact.name!,
+                    phone: pending.contact.phone,
+                    whatsapp: pending.contact.whatsapp,
+                    email: pending.contact.email,
+                    isActive: true,
+                  })
+                  .returning({ id: clientsTable.id }),
+              );
+              if (created?.id != null) pending.placeholder.id = created.id;
+              results[pending.index] = {
+                index: pending.index, status: 'created',
+                clientId: created?.id ?? null,
+                message: 'Cliente criada a partir do contato.',
+              };
+            } catch (itemErr) {
+              results[pending.index] = {
+                index: pending.index, status: 'error', clientId: null,
+                message: 'Falha ao importar este item. Os demais itens não foram afetados.',
+              };
+              console.error(JSON.stringify({
+                level: 'error', event: 'clients.import_item_failed',
+                index: pending.index, error: safeErrorMessage(itemErr),
+              }));
+            }
+          }
+        }
+      }
+
+      // Preenchimentos (normalmente poucos) um a um, com savepoint.
+      for (const pending of updates) {
+        try {
+          await tx.transaction(async (sp) => {
+            const [updated] = await sp
+              .update(clientsTable)
+              .set(pending.patch)
+              .where(eq(clientsTable.id, pending.target.id))
+              .returning();
+            if (updated?.userId != null) {
+              await sp.execute(
+                sql`UPDATE users SET
+                      phone = COALESCE(phone, ${pending.patch.phone ?? null}),
+                      whatsapp = COALESCE(whatsapp, ${pending.patch.whatsapp ?? null})
+                    WHERE id = ${updated.userId}`,
+              );
+            }
+          });
+          results[pending.index] = {
+            index: pending.index, status: 'updated',
+            clientId: pending.target.id,
             message:
-              `Preenchido na ficha existente: ${Object.keys(patch).join(', ')}.` +
-              (divergent.length > 0
-                ? ` Não sobrescrito (já existia diferente): ${divergent.join(', ')}.`
+              `Preenchido na ficha existente: ${Object.keys(pending.patch).join(', ')}.` +
+              (pending.divergent.length > 0
+                ? ` Não sobrescrito (já existia diferente): ${pending.divergent.join(', ')}.`
                 : ''),
           };
-        });
-        results.push(result);
-      } catch (err) {
-        results.push({
-          index,
-          status: 'error',
-          clientId: null,
-          message:
-            err instanceof Error
-              ? 'Falha ao importar este item. Os demais itens não foram afetados.'
-              : 'Falha ao importar este item.',
-        });
-        console.error(
-          JSON.stringify({
-            level: 'error',
-            event: 'clients.import_item_failed',
-            index,
-            error: safeErrorMessage(err),
-          }),
-        );
+        } catch (err) {
+          results[pending.index] = {
+            index: pending.index, status: 'error', clientId: null,
+            message: 'Falha ao importar este item. Os demais itens não foram afetados.',
+          };
+          console.error(JSON.stringify({
+            level: 'error', event: 'clients.import_item_failed',
+            index: pending.index, error: safeErrorMessage(err),
+          }));
+        }
       }
-    }
+    });
 
     const summary = {
       created: results.filter((r) => r.status === 'created').length,

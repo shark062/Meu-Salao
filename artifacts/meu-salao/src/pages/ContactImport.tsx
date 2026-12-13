@@ -73,6 +73,7 @@ export function ContactImportPage() {
   const [notice, setNotice] = useState('');
   const [pickerGone, setPickerGone] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [visibleCount, setVisibleCount] = useState(100);
   const platform = useMemo(
     () => detectPlatform(navigator.userAgent, navigator.maxTouchPoints),
     [],
@@ -104,6 +105,7 @@ export function ContactImportPage() {
   }, [picker]);
 
   function applyPreview(p: ImportPreview) {
+    setVisibleCount(100);
     setPreview(p);
     setResult(null);
     setSelected(new Set(p.items.filter(selectable).map((i) => i.index)));
@@ -208,13 +210,20 @@ export function ContactImportPage() {
   const chosen = items.filter((i) => selected.has(i.index) && selectable(i)
     && (actions[i.index] ?? defaultAction(i)) !== 'skip');
 
-  async function runImport() {
-    if (!chosen.length || busy) return;
+  async function runImport(all = false) {
+    // Multisseleção (checkboxes) ou todos os válidos de uma vez.
+    const toImport = all
+      ? selectableItems.filter(
+          (i) => (actions[i.index] ?? defaultAction(i)) !== 'skip',
+        )
+      : chosen;
+    if (!toImport.length || busy) return;
+    if (all) setSelected(new Set(selectableItems.map((i) => i.index)));
     setBusy('import'); setError('');
     try {
       // Importação final também em lotes de 1000 (limite da API),
       // somando os contadores de todos os lotes.
-      const items = chosen.map((i) => ({
+      const items = toImport.map((i) => ({
         name: i.name, phone: i.phone, whatsapp: i.whatsapp, email: i.email,
         action: actions[i.index] ?? defaultAction(i),
         existingClientId: i.existingClientId,
@@ -358,7 +367,7 @@ export function ContactImportPage() {
               text="Não encontramos contatos para importar. Confira o arquivo exportado da agenda." />
           ) : (
             <div className="flex flex-col gap-3">
-              {items.map((item) => {
+              {items.slice(0, visibleCount).map((item) => {
                 const canSelect = selectable(item);
                 const action = actions[item.index] ?? defaultAction(item);
                 const contactLine = [item.whatsapp || item.phone ? maskPhone(item.whatsapp || item.phone) : '', item.email]
@@ -415,13 +424,29 @@ export function ContactImportPage() {
             </div>
           )}
 
-          <button type="button" className="btn-gold self-start" disabled={!chosen.length || Boolean(busy)}
+          {items.length > visibleCount && (
+            <button type="button" className="btn-ghost self-start !min-h-11"
+              onClick={() => setVisibleCount((v) => v + 200)}>
+              Mostrar mais contatos ({visibleCount} de {items.length} na tela —
+              a seleção vale para todos)
+            </button>
+          )}
+          <div className="flex flex-wrap gap-3">
+          <button type="button" className="btn-gold" disabled={!chosen.length || Boolean(busy)}
             onClick={() => void runImport()}>
             <Upload size={17} aria-hidden />
             {busy === 'import' ? 'Importando…'
               : chosen.length === 1 ? 'Importar 1 contato selecionado'
               : `Importar ${chosen.length} contatos selecionados`}
           </button>
+          <button type="button" className="btn-ghost !min-h-11"
+            disabled={!selectableItems.length || Boolean(busy)}
+            onClick={() => void runImport(true)}>
+            <Upload size={17} aria-hidden />
+            {busy === 'import' ? 'Importando…'
+              : `Importar todos (${selectableItems.length})`}
+          </button>
+          </div>
           {!chosen.length && items.length > 0 && (
             <Notice kind="info">Selecione pelo menos um contato válido para importar.</Notice>
           )}

@@ -477,6 +477,76 @@ clientsRouter.post(
   }),
 );
 
+// Apagar várias clientes de uma vez (multisseleção na tela Clientes).
+// Quem tem agendamento ou conta no app não é apagada de verdade
+// (histórico preservado): é desativada e some das listas ativas.
+// Contato importado sem histórico é apagado permanentemente.
+const bulkDeleteSchema = z.object({
+  ids: z.array(z.number().int().positive()).min(1).max(1000),
+});
+
+clientsRouter.post(
+  '/admin/clients/bulk-delete',
+  ...requireAdmin,
+  asyncHandler(async (req, res) => {
+    const { ids } = parseBody(bulkDeleteSchema, req);
+    const uniqueIds = [...new Set(ids)];
+    const rows = await db
+      .select({ id: clientsTable.id, userId: clientsTable.userId })
+      .from(clientsTable)
+      .where(inArray(clientsTable.id, uniqueIds));
+    const found = new Set(rows.map((r) => r.id));
+    const withAppointments = new Set(
+      (
+        await db
+          .selectDistinct({ clientId: appointmentsTable.clientId })
+          .from(appointmentsTable)
+          .where(inArray(appointmentsTable.clientId, uniqueIds))
+      ).map((r) => r.clientId),
+    );
+    const deletable = rows
+      .filter((r) => r.userId == null && !withAppointments.has(r.id))
+      .map((r) => r.id);
+    const kept = rows.filter((r) => !deletable.includes(r.id)).map((r) => r.id);
+
+    let deleted = 0;
+    if (deletable.length > 0) {
+      try {
+        const gone = await db
+          .delete(clientsTable)
+          .where(inArray(clientsTable.id, deletable))
+          .returning({ id: clientsTable.id });
+        deleted = gone.length;
+      } catch {
+        // Algum vínculo impede apagar: desativa em vez de falhar tudo.
+        kept.push(...deletable);
+      }
+    }
+    let deactivated = 0;
+    if (kept.length > 0) {
+      const off = await db
+        .update(clientsTable)
+        .set({ isActive: false })
+        .where(inArray(clientsTable.id, kept))
+        .returning({ id: clientsTable.id });
+      deactivated = off.length;
+    }
+    await logAudit({
+      userId: authUser(req).id,
+      action: 'client.bulk_delete',
+      entity: 'clients',
+      metadata: { requested: uniqueIds.length, deleted, deactivated },
+      ip: clientIp(req),
+    });
+    res.json({
+      ok: true,
+      deleted,
+      deactivated,
+      notFound: uniqueIds.filter((id) => !found.has(id)).length,
+    });
+  }),
+);
+
 clientsRouter.delete(
   '/admin/clients/:id',
   ...requireAdmin,
