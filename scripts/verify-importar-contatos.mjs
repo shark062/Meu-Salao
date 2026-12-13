@@ -111,10 +111,10 @@ assert(client.detectPlatform('Mozilla/5.0 (Linux; Android 14; SM-A175F)') === 'a
 assert(client.detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64)') === 'desktop', 'UA desktop');
 assert(client.detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X)', 5) === 'iphone', 'iPad como Mac com toque');
 // Sem accept o Android abre fotos/vídeos; com accept vCard/CSV abre documentos.
-assert(client.contactsFileAccept('android').includes('text/x-vcard')
-  && client.contactsFileAccept('android').includes('.vcf')
-  && !client.contactsFileAccept('android').includes('image'),
-  'Android: accept vCard/CSV, sem fotos/vídeos');
+assert(client.contactsFileAccept('android') === '.vcf,.csv'
+  && !client.contactsFileAccept('android').includes('image')
+  && !client.contactsFileAccept('android').includes('text/'),
+  'Android: seletor restrito às extensões VCF/CSV, sem abrir câmera/galeria por MIME desconhecido');
 assert(client.contactsFileAccept('desktop').includes('text/csv'), 'desktop: accept CSV');
 assert(client.contactsFileAccept('iphone') === undefined,
   'iPhone: sem accept para o .vcf não ficar inescolhível');
