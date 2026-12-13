@@ -50,9 +50,30 @@ const noEmail = {
     return [{ name: ['Bia'], tel: ['+55 11 98888-0002'] }];
   },
 };
-const picked = await client.pickContacts(noEmail);
+const picked = await client.pickContacts(noEmail, await client.pickerProperties(noEmail));
 assert(picked.kind === 'picked' && picked.contacts[0].name === 'Bia',
   'seletor sem suporte a email: pede só name/tel e funciona');
+// Sem propriedades pré-consultadas, TypeError não tenta um segundo select
+// no mesmo toque (ativação já consumida): devolve retry p/ o próximo toque.
+const retry = await client.pickContacts(noEmail);
+assert(retry.kind === 'retry' && retry.properties.join(',') === 'name,tel',
+  'propriedade não suportada: retry com name/tel no próximo toque');
+const pickedRetry = await client.pickContacts(noEmail, retry.properties);
+assert(pickedRetry.kind === 'picked', 'segundo toque com name/tel abre a agenda');
+// O select precisa ser chamado de forma síncrona, antes de qualquer await,
+// para não perder a ativação transitória do toque.
+let selectCalled = false;
+const syncManager = {
+  getProperties: async () => { throw new Error('não pode consultar no toque'); },
+  select: async () => { selectCalled = true; return [{ name: ['Cida'], tel: ['11977770003'] }]; },
+};
+const pending = client.pickContacts(syncManager, ['name', 'tel']);
+assert(selectCalled === true, 'select chamado de forma síncrona no toque, sem await antes');
+assert((await pending).kind === 'picked', 'seleção síncrona retorna os contatos');
+// Seleção direta grande e importação final respeitam o lote de 1000 da API.
+const chunks = client.chunkContacts(Array.from({ length: 2501 }, (_, i) => i));
+assert(chunks.length === 3 && chunks[0].length === 1000 && chunks[2].length === 501,
+  'agenda com 2501 contatos divide em lotes de 1000');
 const abort = { select: async () => { const e = new Error('x'); e.name = 'AbortError'; throw e; } };
 assert((await client.pickContacts(abort)).kind === 'cancelled', 'cancelar não vira erro');
 const denied = { select: async () => { const e = new Error('x'); e.name = 'NotAllowedError'; throw e; } };

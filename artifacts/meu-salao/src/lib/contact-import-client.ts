@@ -11,7 +11,10 @@
  * - Exigir `window.ContactsManager` escondia o seletor em navegadores
  *   que expõem só `navigator.contacts`.
  * - Pedir propriedade não suportada (ex.: 'email') faz o `select`
- *   rejeitar com TypeError — consultamos `getProperties()` antes.
+ *   rejeitar com TypeError — consultamos `getProperties()` antes,
+ *   na abertura da tela (nunca entre o toque e o `select`: a API
+ *   exige ativação transitória do usuário e qualquer `await` nesse
+ *   caminho pode fazê-la expirar, gerando NotAllowedError).
  * - `accept=".vcf"` deixa o arquivo cinza/inescolhível no iOS e em
  *   alguns Android: o input não restringe e validamos o conteúdo.
  * - .vcf em ISO-8859-1/Windows-1252 (Samsung/Outlook) ou UTF-16
@@ -19,7 +22,9 @@
  * - Agenda com fotos embutidas estourava o limite da API: as linhas
  *   PHOTO/LOGO são removidas no navegador antes de enviar.
  * - Agenda com mais de 1000 contatos era recusada inteira: o arquivo
- *   é dividido em lotes e as pré-visualizações são mescladas.
+ *   é dividido em lotes e as pré-visualizações são mescladas. O mesmo
+ *   vale para a seleção direta na agenda e para a importação final,
+ *   que também respeitam o limite de 1000 itens por requisição da API.
  */
 
 export interface ContactsManagerLike {
@@ -79,12 +84,28 @@ export async function pickerProperties(
   return wanted;
 }
 
+/** Limite de itens por requisição da API de importação. */
+export const CONTACT_IMPORT_BATCH_SIZE = 1000;
+
+/** Divide uma lista em lotes dentro do limite da API. */
+export function chunkContacts<T>(
+  items: T[],
+  size: number = CONTACT_IMPORT_BATCH_SIZE,
+): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    chunks.push(items.slice(i, i + size));
+  }
+  return chunks;
+}
+
 export type PickerOutcome =
   | { kind: 'picked'; contacts: { name: string; phones: string[]; emails: string[] }[] }
   | { kind: 'empty' }
   | { kind: 'cancelled' }
   | { kind: 'blocked'; message: string }
-  | { kind: 'unsupported'; message: string };
+  | { kind: 'unsupported'; message: string }
+  | { kind: 'retry'; message: string; properties: string[] };
 
 const VCF_HINT =
   'Toque de novo em "Importar contatos" e escolha o arquivo de contatos exportado da agenda.';
@@ -116,24 +137,26 @@ export function pickerErrorOutcome(error: unknown): PickerOutcome {
   };
 }
 
-/** Abre o seletor nativo; nunca rejeita — o resultado diz o que houve. */
+/**
+ * Abre o seletor nativo; nunca rejeita — o resultado diz o que houve.
+ *
+ * `manager.select` é chamado de forma SÍNCRONA, antes de qualquer
+ * `await`: o Contact Picker exige ativação transitória do usuário
+ * (o toque no botão) e consultar `getProperties()` entre o toque e o
+ * `select` pode fazer essa ativação expirar em aparelhos lentos,
+ * resultando em NotAllowedError sem a agenda abrir. As propriedades
+ * suportadas devem ser consultadas antes (abertura da tela) e
+ * passadas em `knownProperties`; sem elas, usa o conjunto padrão.
+ */
 export async function pickContacts(
   manager: ContactsManagerLike,
+  knownProperties?: string[],
 ): Promise<PickerOutcome> {
+  const props = knownProperties && knownProperties.length > 0
+    ? knownProperties
+    : ['name', 'tel', 'email'];
   try {
-    const props = await pickerProperties(manager);
-    let picked: { name?: string[]; tel?: string[]; email?: string[] }[];
-    try {
-      picked = await manager.select(props, { multiple: true });
-    } catch (first) {
-      // Propriedade não suportada apesar do getProperties: tenta o mínimo.
-      const name =
-        first && typeof first === 'object' && 'name' in first
-          ? String((first as { name: unknown }).name)
-          : '';
-      if (name !== 'TypeError' || props.length <= 2) throw first;
-      picked = await manager.select(['name', 'tel'], { multiple: true });
-    }
+    const picked = await manager.select(props, { multiple: true });
     if (!picked || picked.length === 0) return { kind: 'empty' };
     return {
       kind: 'picked',
@@ -144,6 +167,20 @@ export async function pickContacts(
       })),
     };
   } catch (error) {
+    const name =
+      error && typeof error === 'object' && 'name' in error
+        ? String((error as { name: unknown }).name)
+        : '';
+    // Propriedade não suportada (ex.: 'email'): a ativação do toque já
+    // foi consumida, então um segundo select aqui falharia também.
+    // Devolve o conjunto mínimo para o próximo toque abrir a agenda.
+    if (name === 'TypeError' && props.length > 2) {
+      return {
+        kind: 'retry',
+        properties: ['name', 'tel'],
+        message: 'Toque de novo em "Importar contatos" para abrir a agenda.',
+      };
+    }
     return pickerErrorOutcome(error);
   }
 }

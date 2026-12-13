@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { BookUser, CheckCircle2, TriangleAlert, Upload } from 'lucide-react';
 import {
   importContacts, previewContactsImport,
@@ -6,8 +6,9 @@ import {
 } from '../lib/api';
 import { errMsg, maskPhone } from '../lib/format';
 import {
-  EXPORT_STEPS, decodeContactsFile, detectContactPicker, detectPlatform,
-  parseContactsCsv, pickContacts, prepareVcfBatches, resolveImportRoute,
+  EXPORT_STEPS, chunkContacts, decodeContactsFile, detectContactPicker,
+  detectPlatform, parseContactsCsv, pickContacts, pickerProperties,
+  prepareVcfBatches, resolveImportRoute,
 } from '../lib/contact-import-client';
 import { EmptyState, ErrorBox, GlassCard, Loading, Notice, PageTitle } from '../components/ui';
 
@@ -87,6 +88,19 @@ export function ContactImportPage() {
   const nativePicker = route === 'native' && picker.kind === 'available'
     ? picker.manager
     : null;
+  const [pickerProps, setPickerProps] = useState<string[] | null>(null);
+
+  // Consulta as propriedades suportadas já na abertura da tela: entre
+  // o toque e o select não pode haver await, senão a ativação do
+  // usuário expira e o navegador bloqueia a abertura da agenda.
+  useEffect(() => {
+    if (picker.kind !== 'available') return;
+    let alive = true;
+    void pickerProperties(picker.manager).then((props) => {
+      if (alive) setPickerProps(props);
+    });
+    return () => { alive = false; };
+  }, [picker]);
 
   function applyPreview(p: ImportPreview) {
     setPreview(p);
@@ -97,13 +111,28 @@ export function ContactImportPage() {
 
   async function fromNativePicker() {
     if (!nativePicker) return;
+    // pickContacts chama o select de forma síncrona (ativação do toque);
+    // só depois mexemos no estado da tela.
+    const outcomePromise = pickContacts(nativePicker, pickerProps ?? undefined);
     setBusy('picker'); setError(''); setNotice('');
-    const outcome = await pickContacts(nativePicker);
+    const outcome = await outcomePromise;
     try {
       if (outcome.kind === 'picked') {
-        applyPreview(await previewContactsImport({
-          source: 'contacts', contacts: outcome.contacts,
-        }));
+        // Seleção grande (agenda inteira) vai em lotes de 1000, igual
+        // ao arquivo: a API recusa lote maior que isso de uma vez.
+        const previews: ImportPreview[] = [];
+        for (const batch of chunkContacts(outcome.contacts)) {
+          previews.push(await previewContactsImport({
+            source: 'contacts', contacts: batch,
+          }));
+        }
+        applyPreview(mergePreviews(previews));
+        if (previews.length > 1) {
+          setNotice(`Agenda grande: ${outcome.contacts.length} contatos conferidos em ${previews.length} partes, numa lista só aqui embaixo.`);
+        }
+      } else if (outcome.kind === 'retry') {
+        setPickerProps(outcome.properties);
+        setNotice(outcome.message);
       } else if (outcome.kind === 'empty') {
         setNotice('Nenhum contato foi selecionado. Toque em "Importar contatos" e escolha um ou vários.');
       } else if (outcome.kind === 'cancelled') {
@@ -149,9 +178,9 @@ export function ContactImportPage() {
       const csvContacts = parseContactsCsv(text);
       if (csvContacts && csvContacts.length > 0) {
         const previews: ImportPreview[] = [];
-        for (let i = 0; i < csvContacts.length; i += 1000) {
+        for (const batch of chunkContacts(csvContacts)) {
           previews.push(await previewContactsImport({
-            source: 'contacts', contacts: csvContacts.slice(i, i + 1000),
+            source: 'contacts', contacts: batch,
           }));
         }
         applyPreview(mergePreviews(previews));
@@ -175,11 +204,25 @@ export function ContactImportPage() {
     if (!chosen.length || busy) return;
     setBusy('import'); setError('');
     try {
-      const r = await importContacts(chosen.map((i) => ({
+      // Importação final também em lotes de 1000 (limite da API),
+      // somando os contadores de todos os lotes.
+      const items = chosen.map((i) => ({
         name: i.name, phone: i.phone, whatsapp: i.whatsapp, email: i.email,
         action: actions[i.index] ?? defaultAction(i),
         existingClientId: i.existingClientId,
-      })));
+      }));
+      const r: ImportResult = {
+        created: 0, updated: 0, skipped: 0, conflicts: 0, errors: 0, results: [],
+      };
+      for (const batch of chunkContacts(items)) {
+        const part = await importContacts(batch);
+        r.created += part.created;
+        r.updated += part.updated;
+        r.skipped += part.skipped;
+        r.conflicts += part.conflicts;
+        r.errors += part.errors;
+        r.results = [...r.results, ...part.results];
+      }
       setResult(r);
       setPreview(null);
       setSelected(new Set());
