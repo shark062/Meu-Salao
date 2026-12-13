@@ -15,8 +15,10 @@
  *   na abertura da tela (nunca entre o toque e o `select`: a API
  *   exige ativação transitória do usuário e qualquer `await` nesse
  *   caminho pode fazê-la expirar, gerando NotAllowedError).
- * - `accept=".vcf"` deixa o arquivo cinza/inescolhível no iOS e em
- *   alguns Android: o input não restringe e validamos o conteúdo.
+ * - Input de arquivo SEM `accept` abre a galeria de fotos/vídeos em
+ *   vários Android (Samsung Internet, navegador embutido): restringimos
+ *   a vCard/CSV por MIME+extensão. Só no iPhone o input fica sem
+ *   `accept`, porque lá o `.vcf` fica cinza/inescolhível com ele.
  * - .vcf em ISO-8859-1/Windows-1252 (Samsung/Outlook) ou UTF-16
  *   (Outlook) lido como UTF-8 virava nome quebrado.
  * - Agenda com fotos embutidas estourava o limite da API: as linhas
@@ -345,6 +347,17 @@ export function detectPlatform(userAgent: string, maxTouchPoints = 0): Platform 
   if (/Macintosh/i.test(userAgent) && maxTouchPoints > 1) return 'iphone';
   if (/Android/i.test(userAgent)) return 'android';
   return 'desktop';
+}
+
+/**
+ * `accept` do input de arquivo da agenda. Sem ele, o Android abre a
+ * galeria de fotos/vídeos em vez dos documentos. MIME é o que o
+ * seletor de documentos do Android honra; extensão ajuda no desktop.
+ * No iPhone fica undefined: lá o `.vcf` fica inescolhível com accept.
+ */
+export function contactsFileAccept(platform: Platform): string | undefined {
+  if (platform === 'iphone') return undefined;
+  return '.vcf,.csv,text/vcard,text/x-vcard,text/csv,text/comma-separated-values,application/csv';
 }
 
 export const EXPORT_STEPS: Record<Platform, { title: string; steps: string[] }> = {

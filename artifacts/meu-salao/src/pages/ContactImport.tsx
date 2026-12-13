@@ -6,9 +6,9 @@ import {
 } from '../lib/api';
 import { errMsg, maskPhone } from '../lib/format';
 import {
-  EXPORT_STEPS, chunkContacts, decodeContactsFile, detectContactPicker,
-  detectPlatform, parseContactsCsv, pickContacts, pickerProperties,
-  prepareVcfBatches, resolveImportRoute,
+  EXPORT_STEPS, chunkContacts, contactsFileAccept, decodeContactsFile,
+  detectContactPicker, detectPlatform, parseContactsCsv, pickContacts,
+  pickerProperties, prepareVcfBatches, resolveImportRoute,
 } from '../lib/contact-import-client';
 import { EmptyState, ErrorBox, GlassCard, Loading, Notice, PageTitle } from '../components/ui';
 
@@ -260,7 +260,9 @@ export function ContactImportPage() {
           {route === 'file' && (
             <>
               <p className="text-muted text-sm mt-3">
-                Neste aparelho, escolha o arquivo de contatos exportado da agenda.
+                {platform === 'android'
+                  ? 'Este navegador não abre a agenda direto. Para importar da agenda, abra o app no Chrome; ou escolha o arquivo .vcf/.csv exportado da agenda.'
+                  : 'Neste aparelho, escolha o arquivo de contatos exportado da agenda.'}
               </p>
               <button type="button"
                 className="text-gold text-sm underline underline-offset-4 mt-1 min-h-11 px-2"
@@ -279,9 +281,10 @@ export function ContactImportPage() {
             </>
           )}
         </div>
-        {/* Sem accept: no iOS e em alguns Android o .vcf fica cinza e
-            inescolhível com accept; o conteúdo é validado na leitura. */}
+        {/* accept vCard/CSV: sem ele o Android abre fotos/vídeos em vez
+            dos documentos. Só no iPhone fica sem accept (.vcf cinza). */}
         <input ref={fileRef} type="file" className="sr-only"
+          accept={contactsFileAccept(platform)}
           aria-label="Arquivo de contatos .vcf ou .csv"
           onChange={(e) => { void fromFile(e.target.files?.[0]); e.target.value = ''; }} />
       </GlassCard>

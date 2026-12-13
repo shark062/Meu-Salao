@@ -110,6 +110,16 @@ assert(client.detectPlatform('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)') === 'ip
 assert(client.detectPlatform('Mozilla/5.0 (Linux; Android 14; SM-A175F)') === 'android', 'UA Android');
 assert(client.detectPlatform('Mozilla/5.0 (Windows NT 10.0; Win64)') === 'desktop', 'UA desktop');
 assert(client.detectPlatform('Mozilla/5.0 (Macintosh; Intel Mac OS X)', 5) === 'iphone', 'iPad como Mac com toque');
+// Sem accept o Android abre fotos/vídeos; com accept vCard/CSV abre documentos.
+assert(client.contactsFileAccept('android').includes('text/x-vcard')
+  && client.contactsFileAccept('android').includes('.vcf')
+  && !client.contactsFileAccept('android').includes('image'),
+  'Android: accept vCard/CSV, sem fotos/vídeos');
+assert(client.contactsFileAccept('desktop').includes('text/csv'), 'desktop: accept CSV');
+assert(client.contactsFileAccept('iphone') === undefined,
+  'iPhone: sem accept para o .vcf não ficar inescolhível');
+assert(page.includes('accept={contactsFileAccept(platform)}'),
+  'input de arquivo usa o accept de contatos da plataforma');
 
 // --- Decodificação de arquivo ---
 const latin1 = new Uint8Array([...'BEGIN:VCARD\r\nFN:Jo'].map((c) => c.charCodeAt(0)).concat([0xe3], [...'o\r\nEND:VCARD'].map((c) => c.charCodeAt(0))));
