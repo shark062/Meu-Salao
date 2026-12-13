@@ -357,7 +357,9 @@ export function detectPlatform(userAgent: string, maxTouchPoints = 0): Platform 
  */
 export function contactsFileAccept(platform: Platform): string | undefined {
   if (platform === 'iphone') return undefined;
-  return '.vcf,.csv,text/vcard,text/x-vcard,text/csv,text/comma-separated-values,application/csv';
+  // Android/Samsung: use extensions only. Unknown vCard MIME types can
+  // make some Android choosers fall back to camera/gallery providers.
+  return '.vcf,.csv';
 }
 
 export const EXPORT_STEPS: Record<Platform, { title: string; steps: string[] }> = {
